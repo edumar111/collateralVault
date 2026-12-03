@@ -10,9 +10,9 @@ import "./IPriceOracle.sol";
 /// @dev For simplicity the price is stored in whole dollars (3000 = 3000 USD).
 /// Real Chainlink feeds use 8 decimals and aggregate many data sources.
 contract PriceOracle is IPriceOracle {
-    address public owner;        // account allowed to update the price
-    uint256 public ethUsdPrice;  // price of 1 ETH in USD
-    uint256 public updatedAt;    // timestamp of the last update
+    address public owner; // account allowed to update the price
+    uint256 public ethUsdPrice; // price of 1 ETH in USD
+    uint256 public updatedAt; // timestamp of the last update
 
     event PriceUpdated(uint256 newPrice, uint256 timestamp);
 

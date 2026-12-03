@@ -9,9 +9,9 @@ import "./IPriceOracle.sol";
 /// Users deposit ETH and this contract CALLS the price oracle to find out
 /// how much that ETH is worth in USD and how much they could borrow.
 contract CollateralVault {
-    IPriceOracle public immutable oracle;  // address of the contract we call
+    IPriceOracle public immutable oracle; // address of the contract we call
 
-    uint256 public constant LTV_PERCENT = 50;        // users can borrow up to 50% of their collateral
+    uint256 public constant LTV_PERCENT = 50; // users can borrow up to 50% of their collateral
     uint256 public constant MAX_PRICE_AGE = 1 hours; // older prices are not trusted
 
     mapping(address => uint256) public collateralOf; // ETH deposited by each user (in wei)
@@ -45,7 +45,7 @@ contract CollateralVault {
         // then send the ETH (protects against reentrancy).
         collateralOf[msg.sender] -= amount;
 
-        (bool ok, ) = msg.sender.call{value: amount}("");
+        (bool ok,) = msg.sender.call{value: amount}("");
         if (!ok) revert TransferFailed();
 
         emit Withdrawn(msg.sender, amount);
