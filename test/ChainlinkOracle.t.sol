@@ -134,6 +134,29 @@ contract ChainlinkOracleTest is Test {
         assertEq(price, 3000e18);
     }
 
+    // ---------- gaps found by mutation testing ----------
+
+    /// @dev A price updated long before now (updatedAt far below now / 2).
+    function test_Mutation_RejectsVeryOldPrice() public {
+        feed.setRound(3000e8, 1, 1);
+        vm.expectRevert(ChainlinkOracle.StalePrice.selector);
+        oracle.getLatestPrice();
+    }
+
+    /// @dev Sequencer up since long ago (startedAt far below now / 2) must be accepted.
+    function test_Mutation_AcceptsSequencerUpSinceLongAgo() public {
+        sequencer.setRound(0, 1, 1);
+        (uint256 price,) = oracle.getLatestPrice();
+        assertEq(price, 3000e18);
+    }
+
+    /// @dev Any status other than 0 (up) is rejected, including invalid negative values.
+    function test_Mutation_RejectsNegativeSequencerStatus() public {
+        sequencer.setRound(-1, block.timestamp - 2 days, block.timestamp - 2 days);
+        vm.expectRevert(ChainlinkOracle.SequencerDown.selector);
+        oracle.getLatestPrice();
+    }
+
     function testFuzz_ScalesAnyPositiveAnswer(int256 answer) public {
         answer = bound(answer, 1, int256(uint256(type(uint128).max)));
         feed.setRound(answer, block.timestamp, block.timestamp);

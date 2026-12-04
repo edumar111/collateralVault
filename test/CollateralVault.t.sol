@@ -857,6 +857,117 @@ contract CollateralVaultTest is Test {
         assertEq(vault.debtOf(alice), 0);
     }
 
+    // ---------- gaps found by mutation testing ----------
+
+    /// @dev Each debt-changing function must mint the interest accrued since the last update.
+    /// The invariant handler always calls accrue() first, which hid a missing mint.
+    function test_Mutation_BorrowMintsAccruedInterest() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days); // no accrue() in between
+        vm.prank(alice);
+        vault.borrow(100e18);
+        assertEq(vusd.balanceOf(treasury), 20e18); // 2% of 1000
+    }
+
+    function test_Mutation_RepayMintsAccruedInterest() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+        vm.prank(alice);
+        vault.repay(100e18);
+        assertEq(vusd.balanceOf(treasury), 20e18);
+    }
+
+    function test_Mutation_LiquidateMintsAccruedInterest() public {
+        _openAliceAtMaxAndFundBob(); // 3000 + 10000 vUSD of debt
+        vm.warp(block.timestamp + 365 days);
+        oracle.setPrice(2000e18);
+        vm.prank(bob);
+        vault.liquidate(alice, 1000e18);
+        assertEq(vusd.balanceOf(treasury), 260e18); // 2% of 13000
+    }
+
+    function test_Mutation_SetStabilityFeeMintsAccruedInterest() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+        vault.setStabilityFee(500);
+        assertEq(vusd.balanceOf(treasury), 20e18);
+    }
+
+    function test_Mutation_LiquidateRevertsOnZero() public {
+        _openAliceAtMaxAndFundBob();
+        oracle.setPrice(2000e18);
+        vm.prank(bob);
+        vm.expectRevert(CollateralVault.ZeroAmount.selector);
+        vault.liquidate(alice, 0);
+    }
+
+    function test_Mutation_AvailableToBorrowIsZeroWhenUnderwater() public {
+        _open(alice, 2 ether, 3000e18);
+        oracle.setPrice(2000e18); // max debt drops to 2000 < 3000
+        assertEq(vault.availableToBorrow(alice), 0);
+    }
+
+    function test_Mutation_WithdrawWithDebtWellWithinLtv() public {
+        _open(alice, 2 ether, 1000e18); // needs only 0.667 ETH
+        vm.prank(alice);
+        vault.withdraw(0.1 ether);
+        assertEq(vault.collateralOf(alice), 1.9 ether);
+    }
+
+    function test_Mutation_NotLiquidatableAtExactlyHealthFactorOne() public {
+        _open(alice, 1 ether, 1300e18);
+        oracle.setPrice(2000e18); // 2000 * 65% / 1300 = exactly 1.0
+        assertEq(vault.healthFactor(alice), 1e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.prank(bob);
+        vm.expectRevert(CollateralVault.PositionHealthy.selector);
+        vault.liquidate(alice, 100e18);
+    }
+
+    function test_Mutation_RepayCanLeaveExactlyMinDebt() public {
+        _open(alice, 2 ether, 100e18);
+        vm.prank(alice);
+        vault.repay(90e18);
+        assertEq(vault.debtOf(alice), vault.MIN_DEBT());
+    }
+
+    /// @dev Long idle period: the index more than doubles between two accruals.
+    function test_Mutation_InterestWhenIndexMoreThanDoubles() public {
+        vault.setStabilityFee(vault.MAX_STABILITY_FEE_BPS()); // 20%
+        _open(alice, 100 ether, 1000e18);
+        vm.warp(block.timestamp + 6 * 365 days); // 1 + 20% * 6 = 2.2x
+        vault.accrue();
+        assertEq(vault.rateIndex(), 2.2e27);
+        assertEq(vusd.balanceOf(treasury), 1200e18);
+        assertEq(vusd.totalSupply(), vault.totalDebt());
+    }
+
+    function test_Mutation_SetGuardianEmitsPreviousGuardian() public {
+        address first = makeAddr("first");
+        address second = makeAddr("second");
+        vault.setGuardian(first);
+        vm.expectEmit(address(vault));
+        emit GuardianUpdated(first, second);
+        vault.setGuardian(second);
+    }
+
+    function test_Mutation_AccrueTwiceInSameBlockEmitsNothing() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 1 days);
+        vault.accrue();
+        vm.recordLogs();
+        vault.accrue();
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
+    function test_Mutation_AccrueWithoutDebtMintsNothing() public {
+        vm.warp(block.timestamp + 365 days);
+        vm.recordLogs();
+        vault.accrue();
+        assertEq(vm.getRecordedLogs().length, 1); // InterestAccrued only, no vUSD Transfer
+        assertEq(vusd.totalSupply(), 0);
+    }
+
     // ---------- reentrancy ----------
 
     function test_Reentrancy_WithdrawCannotReenterWithdraw() public {
