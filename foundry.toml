@@ -4,6 +4,7 @@ out = "out"
 libs = ["lib"]
 solc_version = "0.8.24"
 evm_version = "cancun" # Arbitrum supports TSTORE/TLOAD (ArbOS 20+)
+fs_permissions = [{ access = "read-write", path = "./deployments" }]
 
 [fuzz]
 runs = 1000
