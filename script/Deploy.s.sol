@@ -13,6 +13,8 @@ import {CollateralVault} from "../src/CollateralVault.sol";
 ///               with acceptOwnership(). Defaults to the deployer (no transfer).
 ///   TREASURY  - receives interest. Defaults to OWNER.
 ///   GUARDIAN  - may pause. Defaults to the deployer.
+///   DEBT_CEILING - max total debt in whole vUSD (e.g. 1000). Defaults per network:
+///               low on mainnet to cap the damage of an unaudited contract.
 ///
 /// Usage:
 ///   forge script script/Deploy.s.sol --rpc-url arbitrum_sepolia --account deployer \
@@ -22,11 +24,13 @@ contract Deploy is Script {
         address ethUsdFeed;
         address sequencerUptimeFeed; // address(0) where Chainlink has none
         uint256 maxPriceAge;
+        uint256 defaultDebtCeiling; // WAD
     }
 
     uint256 public constant GRACE_PERIOD = 1 hours;
-    uint256 public constant DEBT_CEILING = 100_000e18;
     uint256 public constant STABILITY_FEE_BPS = 200; // 2% per year
+    /// @dev Margin over the feed heartbeat for delivery delays.
+    uint256 public constant HEARTBEAT_MARGIN = 5 minutes;
 
     struct Deployment {
         ChainlinkOracle oracle;
@@ -34,24 +38,43 @@ contract Deploy is Script {
         address owner;
         address treasury;
         address guardian;
+        uint256 debtCeiling;
     }
 
-    /// @notice Entry point for `forge script`: deploys from the --sender account.
+    /// @notice Who controls the deployment. Built from the environment by run(); tests
+    /// pass it directly (environment variables are process-wide and tests run in parallel).
+    struct Params {
+        address owner;
+        address treasury;
+        address guardian;
+        uint256 debtCeiling; // WAD
+    }
+
+    /// @notice Entry point for `forge script`: deploys from the --sender account with
+    /// parameters read from the environment.
     function run() external returns (Deployment memory) {
-        return deploy(msg.sender);
+        return deploy(msg.sender, paramsFromEnv(msg.sender));
+    }
+
+    /// @notice OWNER, TREASURY, GUARDIAN and DEBT_CEILING with their defaults.
+    function paramsFromEnv(address deployer) public view returns (Params memory p) {
+        p.owner = vm.envOr("OWNER", deployer);
+        p.treasury = vm.envOr("TREASURY", p.owner);
+        p.guardian = vm.envOr("GUARDIAN", deployer);
+        p.debtCeiling = debtCeiling(networkConfig(block.chainid));
     }
 
     /// @notice Deploys from `deployer`. Public so tests can call it without pranks.
-    function deploy(address deployer) public returns (Deployment memory d) {
+    function deploy(address deployer, Params memory p) public returns (Deployment memory d) {
         NetworkConfig memory config = networkConfig(block.chainid);
-
-        d.owner = vm.envOr("OWNER", deployer);
-        d.treasury = vm.envOr("TREASURY", d.owner);
-        d.guardian = vm.envOr("GUARDIAN", deployer);
+        d.owner = p.owner;
+        d.treasury = p.treasury;
+        d.guardian = p.guardian;
+        d.debtCeiling = p.debtCeiling;
 
         vm.startBroadcast(deployer);
         d.oracle = new ChainlinkOracle(config.ethUsdFeed, config.sequencerUptimeFeed, config.maxPriceAge, GRACE_PERIOD);
-        d.vault = new CollateralVault(address(d.oracle), DEBT_CEILING, STABILITY_FEE_BPS, d.treasury);
+        d.vault = new CollateralVault(address(d.oracle), d.debtCeiling, STABILITY_FEE_BPS, d.treasury);
         d.vault.setGuardian(d.guardian);
         if (d.owner != deployer) d.vault.transferOwnership(d.owner);
         vm.stopBroadcast();
@@ -62,24 +85,34 @@ contract Deploy is Script {
         if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast)) _writeDeployment(d);
     }
 
-    /// @dev Chainlink addresses verified on-chain (decimals and description). The ETH/USD
-    /// heartbeat is 24h; confirm it in Chainlink's docs before a mainnet deployment.
+    /// @dev Chainlink addresses verified on-chain (decimals and description). Heartbeats come
+    /// from Chainlink's reference data (2026-12-04) and match on-chain update gaps:
+    /// Arbitrum One ETH/USD 1755s, Arbitrum Sepolia ETH/USD 120s (both 0.05% deviation).
     function networkConfig(uint256 chainId) public pure returns (NetworkConfig memory) {
         if (chainId == 42161) {
             return NetworkConfig({
                 ethUsdFeed: 0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612,
                 sequencerUptimeFeed: 0xFdB631F5EE196F0ed6FAa767959853A9F217697D,
-                maxPriceAge: 24 hours + 10 minutes
+                maxPriceAge: 1755 + HEARTBEAT_MARGIN,
+                defaultDebtCeiling: 1_000e18 // mainnet: low cap for an unaudited contract
             });
         }
         if (chainId == 421614) {
             return NetworkConfig({
                 ethUsdFeed: 0xd30e2101a97dcbAeBCBC04F14C3f624E67A35165,
                 sequencerUptimeFeed: address(0), // no sequencer uptime feed on Arbitrum Sepolia
-                maxPriceAge: 24 hours + 10 minutes
+                maxPriceAge: 120 + HEARTBEAT_MARGIN,
+                defaultDebtCeiling: 100_000e18
             });
         }
         revert("Deploy: unsupported chain");
+    }
+
+    /// @notice DEBT_CEILING (whole vUSD) if set and non-empty, else the network default.
+    function debtCeiling(NetworkConfig memory config) public view returns (uint256) {
+        string memory raw = vm.envOr("DEBT_CEILING", string(""));
+        if (bytes(raw).length == 0) return config.defaultDebtCeiling;
+        return vm.parseUint(raw) * 1e18;
     }
 
     function _checkDeployment(Deployment memory d, address deployer) internal view {
@@ -88,6 +121,7 @@ contract Deploy is Script {
         require(d.vault.guardian() == d.guardian, "guardian not set");
         require(d.vault.owner() == deployer, "owner changed before acceptance");
         if (d.owner != deployer) require(d.vault.pendingOwner() == d.owner, "transfer not started");
+        require(d.vault.debtCeiling() == d.debtCeiling, "wrong debt ceiling");
         require(d.vault.getEthPrice() > 0, "oracle not returning a price");
     }
 
@@ -100,6 +134,8 @@ contract Deploy is Script {
         console.log("Owner (pending):  ", d.owner);
         console.log("Treasury:         ", d.treasury);
         console.log("Guardian:         ", d.guardian);
+        console.log("Debt ceiling vUSD:", d.debtCeiling / 1e18);
+        console.log("Max price age (s):", d.oracle.maxPriceAge());
         console.log("ETH/USD (WAD):    ", d.vault.getEthPrice());
         if (d.owner != deployer) {
             console.log("NEXT STEP: call acceptOwnership() on the vault from the owner (Safe).");
@@ -115,6 +151,7 @@ contract Deploy is Script {
         vm.serializeAddress(key, "vaultUSD", address(d.vault.stablecoin()));
         vm.serializeAddress(key, "owner", d.owner);
         vm.serializeAddress(key, "treasury", d.treasury);
+        vm.serializeUint(key, "debtCeiling", d.debtCeiling);
         string memory json = vm.serializeAddress(key, "guardian", d.guardian);
 
         string memory path = string.concat(vm.projectRoot(), "/deployments/", vm.toString(block.chainid), ".json");

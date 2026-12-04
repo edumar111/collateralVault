@@ -20,10 +20,9 @@ contract DeployScriptForkTest is Test {
     }
 
     function _deploy() internal returns (Deploy.Deployment memory d) {
-        vm.setEnv("OWNER", vm.toString(safe));
-        vm.setEnv("TREASURY", vm.toString(safe));
-        vm.setEnv("GUARDIAN", vm.toString(deployer));
-        d = new Deploy().deploy(deployer);
+        Deploy script = new Deploy();
+        uint256 ceiling = script.networkConfig(block.chainid).defaultDebtCeiling;
+        d = script.deploy(deployer, Deploy.Params(safe, safe, deployer, ceiling));
     }
 
     function test_DeployScript_WiresEverything() public {
@@ -37,6 +36,7 @@ contract DeployScriptForkTest is Test {
         assertEq(vault.debtCeiling(), 100_000e18);
         assertEq(vault.stabilityFeeBps(), 200);
         assertEq(address(d.oracle.sequencerUptimeFeed()), address(0)); // none on Sepolia
+        assertEq(d.oracle.maxPriceAge(), 120 + 5 minutes); // Sepolia heartbeat + margin
         assertGt(vault.getEthPrice(), 100e18);
 
         // Two-step transfer: deployer stays owner until the Safe accepts.
@@ -45,6 +45,21 @@ contract DeployScriptForkTest is Test {
         vm.prank(safe);
         vault.acceptOwnership();
         assertEq(vault.owner(), safe);
+    }
+
+    function test_DeployScript_DebtCeilingOverride() public {
+        CollateralVault vault = new Deploy().deploy(deployer, Deploy.Params(safe, safe, deployer, 2500e18)).vault;
+        assertEq(vault.debtCeiling(), 2500e18);
+    }
+
+    function test_DeployScript_DebtCeilingEnvParsing() public {
+        Deploy script = new Deploy();
+        Deploy.NetworkConfig memory config = script.networkConfig(block.chainid);
+        // Only this test touches DEBT_CEILING, so the parallel-run race does not apply.
+        vm.setEnv("DEBT_CEILING", "2500");
+        assertEq(script.debtCeiling(config), 2500e18);
+        vm.setEnv("DEBT_CEILING", "");
+        assertEq(script.debtCeiling(config), 100_000e18); // Sepolia default
     }
 
     function test_DeployScript_DeployerLosesAdminAfterAcceptance() public {

@@ -14,8 +14,8 @@ contract ArbitrumForkTest is Test {
     address internal constant ETH_USD_FEED = 0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612;
     address internal constant SEQUENCER_UPTIME_FEED = 0xFdB631F5EE196F0ed6FAa767959853A9F217697D;
 
-    // ETH/USD heartbeat on Arbitrum is 24h; confirm in Chainlink's docs before deploying.
-    uint256 internal constant MAX_PRICE_AGE = 24 hours + 10 minutes;
+    // ETH/USD heartbeat on Arbitrum One is 1755s (Chainlink reference data), plus 5 min margin.
+    uint256 internal constant MAX_PRICE_AGE = 1755 + 5 minutes;
     uint256 internal constant GRACE_PERIOD = 1 hours;
 
     ChainlinkOracle internal oracle;

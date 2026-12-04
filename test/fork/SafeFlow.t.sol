@@ -26,10 +26,7 @@ contract SafeFlowForkTest is Test {
         owners[0] = signer;
         safe = new CreateSafe().create(deployer, owners, 1, uint256(keccak256("test")));
 
-        vm.setEnv("OWNER", vm.toString(address(safe)));
-        vm.setEnv("TREASURY", vm.toString(address(safe)));
-        vm.setEnv("GUARDIAN", vm.toString(deployer));
-        vault = new Deploy().deploy(deployer).vault;
+        vault = new Deploy().deploy(deployer, Deploy.Params(address(safe), address(safe), deployer, 100_000e18)).vault;
         safeExec = new SafeExec();
     }
 
