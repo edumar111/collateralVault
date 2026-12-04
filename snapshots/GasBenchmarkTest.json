@@ -1,12 +1,12 @@
 {
   "accrue_after_1_day": "70036",
-  "borrow_first": "134728",
-  "borrow_with_accrual": "115556",
-  "deposit_again": "38180",
-  "deposit_first": "61780",
-  "liquidate": "93905",
-  "repay_full": "52435",
-  "repay_partial": "55492",
-  "withdraw_no_debt": "37264",
-  "withdraw_with_debt": "67996"
+  "borrow_first": "134750",
+  "borrow_with_accrual": "115578",
+  "deposit_again": "36013",
+  "deposit_first": "59613",
+  "liquidate": "93919",
+  "repay_full": "53421",
+  "repay_partial": "55506",
+  "withdraw_no_debt": "37175",
+  "withdraw_with_debt": "67907"
 }

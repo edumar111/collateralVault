@@ -17,6 +17,7 @@ contract Handler is Test {
 
     // Ghost state
     uint256 public ghostRoundingOps; // operations that can each add 1 wei of rounding gap
+    uint256 public ghostForgiven; // debt forgiven by ROUNDING_TOLERANCE when closing positions
     uint256 public ghostLastRateIndex;
     bool public ghostRateIndexDecreased;
     bool public ghostUserLeftUnhealthy; // a borrow/withdraw left its own caller with HF < 1
@@ -103,8 +104,9 @@ contract Handler is Test {
         if (debt == 0 || balance == 0) return;
 
         uint256 minDebt = vault.MIN_DEBT();
-        if (balance >= debt && amount % 3 == 0) {
-            amount = debt; // repay everything a third of the time
+        bool full = balance + vault.ROUNDING_TOLERANCE() >= debt && amount % 3 == 0;
+        if (full) {
+            amount = type(uint256).max; // repay everything a third of the time it is possible
         } else {
             if (debt <= minDebt) return; // only a full repay is allowed
             uint256 maxPartial = _min(balance, debt - minDebt);
@@ -113,8 +115,9 @@ contract Handler is Test {
 
         vm.prank(actor);
         vault.repay(amount);
+        _trackForgiven(debt, balance - vusd.balanceOf(actor), vault.debtOf(actor));
         ghostRoundingOps++;
-        callCount[keccak256("repay")]++;
+        callCount[keccak256(full ? bytes("repay:full") : bytes("repay"))]++;
     }
 
     function liquidate(uint256 userSeed, uint256 liquidatorSeed, uint256 amount) external {
@@ -141,8 +144,10 @@ contract Handler is Test {
             else return;
         }
 
+        uint256 liquidatorBalance = vusd.balanceOf(liquidator);
         vm.prank(liquidator);
         vault.liquidate(user, amount);
+        _trackForgiven(debt, liquidatorBalance - vusd.balanceOf(liquidator), vault.debtOf(user));
         ghostRoundingOps++;
         callCount[keccak256("liquidate")]++;
     }
@@ -163,6 +168,17 @@ contract Handler is Test {
         callCount[keccak256("skipTime")]++;
     }
 
+    /// @dev Moves the treasury's interest to an actor, so full repayments (and the rounding
+    /// tolerance) are reachable: otherwise borrowers never hold enough vUSD to cover interest.
+    function fundFromTreasury(uint256 actorSeed) external {
+        address treasury = vault.treasury();
+        uint256 amount = vusd.balanceOf(treasury);
+        if (amount == 0) return;
+        vm.prank(treasury);
+        vusd.transfer(_actor(actorSeed), amount);
+        callCount[keccak256("fundFromTreasury")]++;
+    }
+
     function accrue() external {
         _accrueAndTrack();
         callCount[keccak256("accrue")]++;
@@ -178,6 +194,11 @@ contract Handler is Test {
         uint256 index = vault.rateIndex();
         if (index < ghostLastRateIndex) ghostRateIndexDecreased = true;
         ghostLastRateIndex = index;
+    }
+
+    /// @dev Debt that disappeared beyond what was paid is forgiven dust.
+    function _trackForgiven(uint256 debtBefore, uint256 paid, uint256 debtAfter) internal {
+        if (debtBefore > paid + debtAfter) ghostForgiven += debtBefore - paid - debtAfter;
     }
 
     function _checkCallerHealthy(address actor) internal {

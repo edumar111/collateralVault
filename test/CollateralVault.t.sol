@@ -730,12 +730,10 @@ contract CollateralVaultTest is Test {
         vault.renounceOwnership();
     }
 
-    function test_Paused_BlocksDepositBorrowAndDebtWithdraw() public {
+    function test_Paused_BlocksBorrowAndDebtWithdraw() public {
         _pausedWithAliceDebt();
 
         vm.startPrank(alice);
-        vm.expectRevert(Pausable.EnforcedPause.selector);
-        vault.deposit{value: 1 ether}();
         vm.expectRevert(Pausable.EnforcedPause.selector);
         vault.borrow(100e18);
         vm.expectRevert(Pausable.EnforcedPause.selector);
@@ -771,6 +769,92 @@ contract CollateralVaultTest is Test {
         vm.prank(bob);
         vault.liquidate(alice, 1500e18);
         assertEq(vault.debtOf(alice), 1500e18);
+    }
+
+    /// @dev F-02: liquidations run during a pause, so users must be able to add collateral.
+    function test_Paused_DepositStillWorksToDefendPosition() public {
+        _openAliceAtMaxAndFundBob(); // HF 1.3
+        vault.pause();
+        oracle.setPrice(2000e18); // HF 0.87: liquidatable
+
+        vm.prank(alice);
+        vault.deposit{value: 1 ether}(); // allowed while paused
+        assertGe(vault.healthFactor(alice), 1e18); // 3 ETH * $2000 * 65% / $3000 = 1.3
+
+        vm.prank(bob);
+        vm.expectRevert(CollateralVault.PositionHealthy.selector);
+        vault.liquidate(alice, 1000e18);
+    }
+
+    // ---------- rounding tolerance (F-01) ----------
+
+    /// @dev Builds the F-01 scenario: Alice holds every vUSD in existence, which is 1 wei
+    /// less than her debt because debts round up and minted interest rounds down.
+    function _aliceHoldsAllVusdButOneWeiShort() internal returns (uint256 debt) {
+        _open(alice, 1 ether, 1000e18);
+        vm.warp(block.timestamp + 37 days + 13 hours + 7 seconds);
+        vault.accrue();
+        uint256 interest = vusd.balanceOf(treasury);
+        vm.prank(treasury);
+        vusd.transfer(alice, interest);
+
+        debt = vault.debtOf(alice);
+        assertEq(vusd.balanceOf(alice), vusd.totalSupply());
+        assertEq(debt - vusd.totalSupply(), 1);
+    }
+
+    function test_RoundingTolerance_LastBorrowerCanFullyRepay() public {
+        _aliceHoldsAllVusdButOneWeiShort();
+
+        vm.startPrank(alice);
+        vault.repay(type(uint256).max);
+        vault.withdraw(1 ether); // all the collateral comes back
+        vm.stopPrank();
+
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vault.totalNormalizedDebt(), 0);
+        assertEq(vusd.totalSupply(), 0);
+        assertEq(vault.collateralOf(alice), 0);
+    }
+
+    function test_RoundingTolerance_RepayMaxStillNeedsTheFunds() public {
+        uint256 debt = _aliceHoldsAllVusdButOneWeiShort();
+        uint256 shortfall = vault.ROUNDING_TOLERANCE() + 1;
+        vm.prank(alice);
+        vusd.transfer(bob, shortfall - 1); // now short by more than the tolerance
+
+        vm.prank(alice);
+        vm.expectRevert(
+            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, alice, debt - shortfall, debt)
+        );
+        vault.repay(type(uint256).max);
+    }
+
+    function test_RoundingTolerance_PartialRepayForgivesOnlyDust() public {
+        _open(alice, 2 ether, 1000e18);
+        uint256 tolerance = vault.ROUNDING_TOLERANCE();
+
+        // Leaving one wei more than the tolerance is still dust: rejected.
+        vm.prank(alice);
+        vm.expectRevert(CollateralVault.DebtBelowMinimum.selector);
+        vault.repay(1000e18 - tolerance - 1);
+
+        // Leaving at most the tolerance closes the position.
+        vm.prank(alice);
+        vault.repay(1000e18 - tolerance);
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vusd.balanceOf(alice), tolerance); // she keeps the unpaid wei
+    }
+
+    function test_RoundingTolerance_LiquidationClosesDust() public {
+        // 0.01 ETH ($30) and 15 vUSD: under 2 * MIN_DEBT, so it can be closed fully.
+        _open(alice, 0.01 ether, 15e18);
+        _open(bob, 10 ether, 1000e18);
+        oracle.setPrice(2000e18);
+
+        vm.prank(bob);
+        vault.liquidate(alice, 15e18 - 500); // leaves 500 wei: forgiven
+        assertEq(vault.debtOf(alice), 0);
     }
 
     // ---------- reentrancy ----------

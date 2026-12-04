@@ -24,8 +24,8 @@ import {VaultUSD} from "./VaultUSD.sol";
 /// Admin powers are deliberately narrow: the owner (a Safe multisig in production) can
 /// only tune the debt ceiling and stability fee within hard caps, set the guardian, and
 /// pause/unpause. It can never change the oracle or move user funds. While paused, users
-/// can still repay, liquidations still run, and debt-free collateral can always be
-/// withdrawn, so pausing can never trap funds.
+/// can still deposit (to defend a position) and repay, liquidations still run, and debt-free
+/// collateral can always be withdrawn, so pausing can never trap funds.
 contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     using Math for uint256;
 
@@ -46,6 +46,10 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     uint256 public constant CLOSE_FACTOR_BPS = 5_000; // 50%
     /// @notice Smallest non-zero debt a position may hold, so no dust is left unliquidatable.
     uint256 public constant MIN_DEBT = 10e18; // 10 vUSD
+    /// @notice Leftover debt (in wei of vUSD) that is forgiven when a position is closed.
+    /// Debts round up and minted vUSD rounds down, so the whole vUSD supply can be a few wei
+    /// short of total debt; without this, the last borrower could never fully repay.
+    uint256 public constant ROUNDING_TOLERANCE = 1_000; // 1e-15 vUSD
     /// @notice Hard cap on what the owner can set as debt ceiling.
     uint256 public constant MAX_DEBT_CEILING = 10_000_000e18;
     /// @notice Hard cap on the annual stability fee the owner can set.
@@ -133,7 +137,9 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     // ---------------------------------------------------------------------
 
     /// @notice Deposits ETH as collateral.
-    function deposit() external payable nonReentrant whenNotPaused {
+    /// @dev Allowed while paused: liquidations keep running during a pause, so users must be
+    /// able to add collateral to defend their positions. Depositing only adds collateral.
+    function deposit() external payable nonReentrant {
         if (msg.value == 0) revert ZeroAmount();
         collateralOf[msg.sender] += msg.value;
         emit Deposited(msg.sender, msg.value);
@@ -182,10 +188,16 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// @notice Repays the caller's debt by burning their vUSD.
     /// @param amount vUSD to repay, or type(uint256).max to repay all of it
     /// @dev Works while paused and does not use the oracle, so debt can always be repaid.
+    /// With type(uint256).max, a wallet up to ROUNDING_TOLERANCE wei short of the debt still
+    /// closes the position (see ROUNDING_TOLERANCE).
     function repay(uint256 amount) external nonReentrant {
         (uint256 index, uint256 interest) = _accrue();
         uint256 debt = debtOf(msg.sender);
-        if (amount == type(uint256).max) amount = debt;
+        if (amount == type(uint256).max) {
+            amount = debt;
+            uint256 balance = stablecoin.balanceOf(msg.sender);
+            if (balance < debt && debt - balance <= ROUNDING_TOLERANCE) amount = balance;
+        }
         // slither-disable-next-line incorrect-equality
         if (amount == 0) revert ZeroAmount();
         if (amount > debt) revert RepayExceedsDebt();
@@ -383,7 +395,8 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     }
 
     /// @dev Lowers `user`'s debt by `amount` (<= `debt`). Paying the whole debt clears it
-    /// exactly; partial payments round the normalized reduction down.
+    /// exactly; partial payments round the normalized reduction down. If at most
+    /// ROUNDING_TOLERANCE wei would remain, the position is closed and that dust forgiven.
     function _reduceDebt(address user, uint256 amount, uint256 debt, uint256 index) private {
         uint256 normalized = normalizedDebtOf[user];
         // slither-disable-next-line incorrect-equality
@@ -391,7 +404,13 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         uint256 remainingNormalized = normalized - reduction;
 
         uint256 remainingDebt = _toDebt(remainingNormalized, index);
-        if (remainingDebt != 0 && remainingDebt < MIN_DEBT) revert DebtBelowMinimum();
+        if (remainingDebt <= ROUNDING_TOLERANCE) {
+            // Close the position: forgive rounding dust the vUSD supply cannot cover.
+            reduction = normalized;
+            remainingNormalized = 0;
+        } else if (remainingDebt < MIN_DEBT) {
+            revert DebtBelowMinimum();
+        }
 
         normalizedDebtOf[user] = remainingNormalized;
         totalNormalizedDebt -= SafeCast.toUint128(reduction);

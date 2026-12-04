@@ -25,7 +25,7 @@ contract CollateralVaultInvariantTest is Test {
         handler = new Handler(vault, oracle);
 
         targetContract(address(handler));
-        bytes4[] memory selectors = new bytes4[](8);
+        bytes4[] memory selectors = new bytes4[](9);
         selectors[0] = Handler.deposit.selector;
         selectors[1] = Handler.withdraw.selector;
         selectors[2] = Handler.borrow.selector;
@@ -34,6 +34,7 @@ contract CollateralVaultInvariantTest is Test {
         selectors[5] = Handler.changePrice.selector;
         selectors[6] = Handler.skipTime.selector;
         selectors[7] = Handler.accrue.selector;
+        selectors[8] = Handler.fundFromTreasury.selector;
         targetSelector(FuzzSelector({addr: address(handler), selectors: selectors}));
     }
 
@@ -46,19 +47,28 @@ contract CollateralVaultInvariantTest is Test {
         assertEq(address(vault).balance, sum);
     }
 
-    /// @notice Every vUSD in circulation is backed by debt, including interest not yet minted.
+    /// @notice Every vUSD in circulation is backed by debt, including interest not yet minted,
+    /// except for the rounding dust forgiven when positions are closed (ROUNDING_TOLERANCE).
     function invariant_SupplyNeverExceedsDebt() public view {
-        assertLe(vusd.totalSupply(), vault.totalDebt());
+        assertLe(vusd.totalSupply(), vault.totalDebt() + handler.ghostForgiven());
     }
 
-    /// @notice Up to the last accrual, supply matches debt except for rounding, which favors
-    /// the protocol: at most 1 wei per rounding operation. (Interest after the last accrual
-    /// is owed but not minted yet, so it is excluded here.)
+    /// @notice Up to the last accrual, supply and debt differ only by rounding: debt can exceed
+    /// supply by at most 1 wei per rounding operation, and supply can exceed debt only by the
+    /// forgiven dust. (Interest after the last accrual is owed but not minted yet.)
     function invariant_SupplyMatchesAccruedDebt() public view {
         uint256 accruedDebt = Math.mulDiv(vault.totalNormalizedDebt(), vault.rateIndex(), 1e27, Math.Rounding.Ceil);
         uint256 supply = vusd.totalSupply();
-        assertLe(supply, accruedDebt);
-        assertLe(accruedDebt - supply, handler.ghostRoundingOps() + handler.actorCount());
+        assertLe(supply, accruedDebt + handler.ghostForgiven());
+        if (accruedDebt > supply) {
+            assertLe(accruedDebt - supply, handler.ghostRoundingOps() + handler.actorCount());
+        }
+    }
+
+    /// @notice Forgiveness is bounded: each closed position forgives at most ROUNDING_TOLERANCE.
+    function invariant_ForgivenDustIsBounded() public view {
+        uint256 closures = handler.calls(keccak256("repay:full")) + handler.calls(keccak256("liquidate"));
+        assertLe(handler.ghostForgiven(), closures * vault.ROUNDING_TOLERANCE());
     }
 
     /// @notice The global normalized debt is exactly the sum of the users' normalized debt.
@@ -102,16 +112,18 @@ contract CollateralVaultInvariantTest is Test {
 
     /// @dev Prints how many calls of each kind succeeded (run with -vv).
     function afterInvariant() external view {
-        string[9] memory names = [
+        string[11] memory names = [
             "deposit",
             "withdraw",
             "withdraw:rejected",
             "borrow",
             "repay",
+            "repay:full",
             "liquidate",
             "changePrice",
             "skipTime",
-            "accrue"
+            "accrue",
+            "fundFromTreasury"
         ];
         for (uint256 i = 0; i < names.length; i++) {
             console.log(names[i], handler.calls(keccak256(bytes(names[i]))));
