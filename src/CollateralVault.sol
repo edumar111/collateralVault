@@ -148,7 +148,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         // Checks-effects-interactions: update state before sending ETH.
         collateralOf[msg.sender] = remaining;
         emit Withdrawn(msg.sender, amount);
-        _sendEth(msg.sender, amount);
+        _sendEthToCaller(amount);
     }
 
     /// @notice Borrows vUSD against the caller's collateral.
@@ -178,6 +178,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         (uint256 index, uint256 interest) = _accrue();
         uint256 debt = debtOf(msg.sender);
         if (amount == type(uint256).max) amount = debt;
+        // slither-disable-next-line incorrect-equality
         if (amount == 0) revert ZeroAmount();
         if (amount > debt) revert RepayExceedsDebt();
 
@@ -216,7 +217,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
 
         _mintInterest(interest);
         stablecoin.burn(msg.sender, debtToCover);
-        _sendEth(msg.sender, seized);
+        _sendEthToCaller(seized);
     }
 
     // ---------------------------------------------------------------------
@@ -242,12 +243,15 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
 
     /// @notice Sets the guardian, or address(0) to remove it.
     // address(0) is allowed on purpose: it removes the guardian.
+    // slither-disable-start missing-zero-check
     // forge-lint: disable-next-line(missing-zero-check)
     function setGuardian(address newGuardian) external onlyOwner {
         address oldGuardian = guardian;
         guardian = newGuardian;
         emit GuardianUpdated(oldGuardian, newGuardian);
     }
+
+    // slither-disable-end missing-zero-check
 
     /// @notice Disabled: without an owner the vault could never be unpaused or tuned.
     function renounceOwnership() public view override onlyOwner {
@@ -283,8 +287,10 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// price must not be used; that revert bubbles up. This only rejects a zero price.
     function getEthPrice() public view returns (uint256) {
         // The timestamp is already validated by the oracle.
+        // slither-disable-start unused-return
         // forge-lint: disable-next-line(unused-return)
         (uint256 price,) = oracle.getLatestPrice();
+        // slither-disable-end unused-return
         if (price == 0) revert InvalidPrice();
         return price;
     }
@@ -320,6 +326,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// Returns type(uint256).max when the user has no debt.
     function healthFactor(address user) external view returns (uint256) {
         uint256 debt = debtOf(user);
+        // slither-disable-next-line incorrect-equality
         if (debt == 0) return type(uint256).max;
         return _healthFactor(collateralOf[user], debt, getEthPrice());
     }
@@ -333,8 +340,10 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// Interest is linear within each period and compounds across periods.
     function _accrue() private returns (uint256 index, uint256 interest) {
         uint256 oldIndex = rateIndex;
+        // slither-disable-start incorrect-equality
         // forge-lint: disable-next-line(block-timestamp)
         if (block.timestamp == lastAccrual) return (oldIndex, 0);
+        // slither-disable-end incorrect-equality
 
         index = _currentIndex();
         rateIndex = index;
@@ -353,8 +362,10 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     function _currentIndex() private view returns (uint256) {
         uint256 elapsed = block.timestamp - lastAccrual;
         // Interest is per second; a few seconds of timestamp drift changes it negligibly.
+        // slither-disable-start incorrect-equality
         // forge-lint: disable-next-line(block-timestamp)
         if (elapsed == 0 || stabilityFeeBps == 0) return rateIndex;
+        // slither-disable-end incorrect-equality
         uint256 growth = RAY + RAY.mulDiv(stabilityFeeBps * elapsed, BPS * SECONDS_PER_YEAR);
         return rateIndex.mulDiv(growth, RAY);
     }
@@ -367,6 +378,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// exactly; partial payments round the normalized reduction down.
     function _reduceDebt(address user, uint256 amount, uint256 debt, uint256 index) private {
         uint256 normalized = normalizedDebtOf[user];
+        // slither-disable-next-line incorrect-equality
         uint256 reduction = amount == debt ? normalized : amount.mulDiv(RAY, index);
         uint256 remainingNormalized = normalized - reduction;
 
@@ -386,6 +398,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     }
 
     function _healthFactor(uint256 collateral, uint256 debt, uint256 price) private pure returns (uint256) {
+        // slither-disable-next-line incorrect-equality
         if (debt == 0) return type(uint256).max;
         return _collateralValue(collateral, price).mulDiv(LIQUIDATION_THRESHOLD_BPS * WAD, BPS * debt);
     }
@@ -409,9 +422,12 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         emit StabilityFeeUpdated(oldFeeBps, newFeeBps);
     }
 
-    function _sendEth(address to, uint256 amount) private {
-        // forge-lint: disable-next-line(arbitrary-send-eth)
-        (bool ok,) = to.call{value: amount}("");
+    /// @dev Pays only msg.sender (the withdrawer or liquidator), never an arbitrary address.
+    /// Amounts come only from the caller's own collateral or the collateral seized in a valid
+    /// liquidation; Slither flags any value transfer it cannot bound statically.
+    function _sendEthToCaller(uint256 amount) private {
+        // slither-disable-next-line arbitrary-send-eth
+        (bool ok,) = msg.sender.call{value: amount}("");
         if (!ok) revert TransferFailed();
     }
 }

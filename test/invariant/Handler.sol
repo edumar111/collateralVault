@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {Test} from "forge-std/Test.sol";
+import {CollateralVault} from "../../src/CollateralVault.sol";
+import {VaultUSD} from "../../src/VaultUSD.sol";
+import {MockPriceOracle} from "../mocks/MockPriceOracle.sol";
+
+/// @notice Drives the vault with random but mostly valid actions from a fixed set of actors.
+/// Inputs are bounded so most calls succeed; ghost variables record what the invariants need.
+contract Handler is Test {
+    CollateralVault public immutable vault;
+    VaultUSD public immutable vusd;
+    MockPriceOracle public immutable oracle;
+
+    address[] public actors;
+
+    // Ghost state
+    uint256 public ghostRoundingOps; // operations that can each add 1 wei of rounding gap
+    uint256 public ghostLastRateIndex;
+    bool public ghostRateIndexDecreased;
+    bool public ghostUserLeftUnhealthy; // a borrow/withdraw left its own caller with HF < 1
+
+    mapping(bytes32 => uint256) internal callCount;
+
+    function calls(bytes32 key) external view returns (uint256) {
+        return callCount[key];
+    }
+
+    constructor(CollateralVault vault_, MockPriceOracle oracle_) {
+        vault = vault_;
+        vusd = vault_.stablecoin();
+        oracle = oracle_;
+        ghostLastRateIndex = vault_.rateIndex();
+        for (uint256 i = 0; i < 4; i++) {
+            actors.push(makeAddr(string.concat("actor", vm.toString(i))));
+        }
+    }
+
+    function actorCount() external view returns (uint256) {
+        return actors.length;
+    }
+
+    // ---------------------------------------------------------------------
+    // Actions
+    // ---------------------------------------------------------------------
+
+    function deposit(uint256 actorSeed, uint256 amount) external {
+        address actor = _actor(actorSeed);
+        amount = bound(amount, 1, 100 ether);
+        vm.deal(actor, actor.balance + amount);
+
+        vm.prank(actor);
+        vault.deposit{value: amount}();
+        callCount[keccak256("deposit")]++;
+    }
+
+    function withdraw(uint256 actorSeed, uint256 amount) external {
+        address actor = _actor(actorSeed);
+        uint256 collateral = vault.collateralOf(actor);
+        if (collateral == 0) return;
+        amount = bound(amount, 1, collateral);
+
+        vm.prank(actor);
+        try vault.withdraw(amount) {
+            callCount[keccak256("withdraw")]++;
+            _checkCallerHealthy(actor);
+        } catch {
+            callCount[keccak256("withdraw:rejected")]++;
+        }
+    }
+
+    function borrow(uint256 actorSeed, uint256 amount) external {
+        address actor = _actor(actorSeed);
+        _accrueAndTrack();
+
+        uint256 debt = vault.debtOf(actor);
+        uint256 maxDebt = vault.maxBorrowUsd(actor);
+        uint256 totalDebt = vault.totalDebt();
+        uint256 ceiling = vault.debtCeiling();
+
+        // Leave a few wei of room: the normalized amount and the debt both round up.
+        if (maxDebt <= debt + 3 || ceiling <= totalDebt + 3) return;
+        uint256 room = _min(maxDebt - debt, ceiling - totalDebt) - 3;
+        uint256 minAmount = debt >= vault.MIN_DEBT() ? 1 : vault.MIN_DEBT() - debt;
+        if (room < minAmount) return;
+        // Borrow the max half the time, so price drops make positions liquidatable often.
+        amount = amount % 2 == 0 ? room : bound(amount, minAmount, room);
+
+        vm.prank(actor);
+        vault.borrow(amount);
+        ghostRoundingOps++;
+        callCount[keccak256("borrow")]++;
+        _checkCallerHealthy(actor);
+    }
+
+    function repay(uint256 actorSeed, uint256 amount) external {
+        address actor = _actor(actorSeed);
+        _accrueAndTrack();
+
+        uint256 debt = vault.debtOf(actor);
+        uint256 balance = vusd.balanceOf(actor);
+        if (debt == 0 || balance == 0) return;
+
+        uint256 minDebt = vault.MIN_DEBT();
+        if (balance >= debt && amount % 3 == 0) {
+            amount = debt; // repay everything a third of the time
+        } else {
+            if (debt <= minDebt) return; // only a full repay is allowed
+            uint256 maxPartial = _min(balance, debt - minDebt);
+            amount = bound(amount, 1, maxPartial);
+        }
+
+        vm.prank(actor);
+        vault.repay(amount);
+        ghostRoundingOps++;
+        callCount[keccak256("repay")]++;
+    }
+
+    function liquidate(uint256 userSeed, uint256 liquidatorSeed, uint256 amount) external {
+        address user = _actor(userSeed);
+        address liquidator = _actor(liquidatorSeed);
+        if (user == liquidator) return;
+        _accrueAndTrack();
+
+        uint256 debt = vault.debtOf(user);
+        if (debt == 0 || vault.healthFactor(user) >= 1e18) return;
+
+        uint256 minDebt = vault.MIN_DEBT();
+        uint256 maxCover = debt < 2 * minDebt ? debt : debt * vault.CLOSE_FACTOR_BPS() / 10_000;
+        uint256 balance = vusd.balanceOf(liquidator);
+        uint256 cap = _min(maxCover, balance);
+        if (cap == 0) return;
+        amount = bound(amount, 1, cap);
+
+        // Never leave dust: close fully if possible, otherwise leave exactly MIN_DEBT.
+        uint256 remaining = debt - amount;
+        if (remaining != 0 && remaining < minDebt) {
+            if (cap >= debt) amount = debt;
+            else if (debt > minDebt) amount = debt - minDebt;
+            else return;
+        }
+
+        vm.prank(liquidator);
+        vault.liquidate(user, amount);
+        ghostRoundingOps++;
+        callCount[keccak256("liquidate")]++;
+    }
+
+    /// @dev Moves the ETH price by up to ±30% per step, within $200–$20,000.
+    function changePrice(uint256 seed) external {
+        uint256 price = oracle.price();
+        uint256 bps = bound(seed, 7_000, 13_000);
+        uint256 newPrice = price * bps / 10_000;
+        newPrice = _min(_max(newPrice, 200e18), 20_000e18);
+        oracle.setPrice(newPrice);
+        callCount[keccak256("changePrice")]++;
+    }
+
+    function skipTime(uint256 seconds_) external {
+        vm.warp(block.timestamp + bound(seconds_, 1, 30 days));
+        oracle.setPrice(oracle.price()); // keep the mock's timestamp current
+        callCount[keccak256("skipTime")]++;
+    }
+
+    function accrue() external {
+        _accrueAndTrack();
+        callCount[keccak256("accrue")]++;
+    }
+
+    // ---------------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------------
+
+    function _accrueAndTrack() internal {
+        vault.accrue();
+        ghostRoundingOps++;
+        uint256 index = vault.rateIndex();
+        if (index < ghostLastRateIndex) ghostRateIndexDecreased = true;
+        ghostLastRateIndex = index;
+    }
+
+    function _checkCallerHealthy(address actor) internal {
+        if (vault.debtOf(actor) == 0) return;
+        if (vault.healthFactor(actor) < 1e18) ghostUserLeftUnhealthy = true;
+    }
+
+    function _actor(uint256 seed) internal view returns (address) {
+        return actors[bound(seed, 0, actors.length - 1)];
+    }
+
+    function _min(uint256 a, uint256 b) internal pure returns (uint256) {
+        return a < b ? a : b;
+    }
+
+    function _max(uint256 a, uint256 b) internal pure returns (uint256) {
+        return a > b ? a : b;
+    }
+}

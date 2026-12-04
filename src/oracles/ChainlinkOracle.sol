@@ -55,8 +55,10 @@ contract ChainlinkOracle is IPriceOracle {
         _checkSequencer();
 
         // roundId/startedAt/answeredInRound are not needed (answeredInRound is deprecated).
+        // slither-disable-start unused-return
         // forge-lint: disable-next-line(unused-return)
         (, int256 answer,, uint256 updatedAt,) = priceFeed.latestRoundData();
+        // slither-disable-end unused-return
         if (answer <= 0) revert InvalidPrice();
         // Prices are refreshed on a heartbeat of hours; seconds of timestamp drift do not matter.
         // forge-lint: disable-next-line(block-timestamp)
@@ -72,8 +74,10 @@ contract ChainlinkOracle is IPriceOracle {
     function _checkSequencer() private view {
         if (address(sequencerUptimeFeed) == address(0)) return;
 
+        // slither-disable-start unused-return
         // forge-lint: disable-next-line(unused-return)
         (, int256 answer, uint256 startedAt,,) = sequencerUptimeFeed.latestRoundData();
+        // slither-disable-end unused-return
         if (answer != 0) revert SequencerDown();
         // startedAt is 0 when the feed has not been initialized yet.
         if (startedAt == 0) revert SequencerStatusUnknown();
