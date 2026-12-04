@@ -142,10 +142,24 @@ contract Deploy is Script {
         }
     }
 
+    /// @dev The chain's own block number, asked from the RPC node: inside the EVM, Arbitrum's
+    /// block.number is the L1 block, and its ArbSys precompile does not exist in Foundry.
+    /// It is the head when the script ran, so the contracts were created at or after it:
+    /// a safe `fromBlock` for indexing their events.
+    function _l2BlockNumber() internal returns (uint256 n) {
+        if (block.chainid != 42161 && block.chainid != 421614) return block.number;
+        bytes memory raw = vm.rpc("eth_blockNumber", "[]");
+        for (uint256 i = 0; i < raw.length; i++) {
+            n = (n << 8) | uint8(raw[i]);
+        }
+    }
+
     function _writeDeployment(Deployment memory d) internal {
         string memory key = "deployment";
         vm.serializeUint(key, "chainId", block.chainid);
-        vm.serializeUint(key, "blockNumber", block.number);
+        // On Arbitrum, block.number is the L1 (Ethereum) block. Record both, clearly named.
+        vm.serializeUint(key, "l1BlockNumber", block.number);
+        vm.serializeUint(key, "l2BlockNumber", _l2BlockNumber());
         vm.serializeAddress(key, "chainlinkOracle", address(d.oracle));
         vm.serializeAddress(key, "collateralVault", address(d.vault));
         vm.serializeAddress(key, "vaultUSD", address(d.vault.stablecoin()));
