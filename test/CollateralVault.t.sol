@@ -22,6 +22,7 @@ contract RejectsEth {
 contract CollateralVaultTest is Test {
     uint256 internal constant ETH_PRICE = 3000e18;
     uint256 internal constant CEILING = 100_000e18;
+    uint256 internal constant FEE_BPS = 200; // 2% per year
 
     MockPriceOracle internal oracle;
     CollateralVault internal vault;
@@ -29,6 +30,7 @@ contract CollateralVaultTest is Test {
 
     address internal alice = makeAddr("alice");
     address internal bob = makeAddr("bob"); // liquidator
+    address internal treasury = makeAddr("treasury");
 
     event Deposited(address indexed user, uint256 amount);
     event Withdrawn(address indexed user, uint256 amount);
@@ -36,10 +38,12 @@ contract CollateralVaultTest is Test {
     event Repaid(address indexed user, uint256 amount);
     event Liquidated(address indexed user, address indexed liquidator, uint256 debtCovered, uint256 collateralSeized);
     event DebtCeilingUpdated(uint256 oldCeiling, uint256 newCeiling);
+    event StabilityFeeUpdated(uint256 oldFeeBps, uint256 newFeeBps);
+    event InterestAccrued(uint256 newRateIndex, uint256 interest);
 
     function setUp() public {
         oracle = new MockPriceOracle(ETH_PRICE);
-        vault = new CollateralVault(address(oracle), CEILING);
+        vault = new CollateralVault(address(oracle), CEILING, FEE_BPS, treasury);
         vusd = vault.stablecoin();
         vm.deal(alice, 100 ether);
         vm.deal(bob, 100 ether);
@@ -54,6 +58,19 @@ contract CollateralVaultTest is Test {
         vm.stopPrank();
     }
 
+    /// @dev Moves time forward and refreshes the oracle so the price is not stale.
+    function _skipAndRefresh(uint256 seconds_) internal {
+        vm.warp(block.timestamp + seconds_);
+        oracle.setPrice(oracle.price());
+    }
+
+    /// @dev Gives `user` vUSD from the treasury's accrued interest (to repay interest).
+    function _fundFromTreasury(address user, uint256 amount) internal {
+        vault.accrue();
+        vm.prank(treasury);
+        vusd.transfer(user, amount);
+    }
+
     /// @dev Alice: 2 ETH at $3000 ($6000) and $3000 debt (max LTV). Bob gets vUSD to liquidate.
     function _openAliceAtMaxAndFundBob() internal {
         _open(alice, 2 ether, 3000e18);
@@ -66,18 +83,30 @@ contract CollateralVaultTest is Test {
         assertEq(address(vault.oracle()), address(oracle));
         assertEq(vusd.vault(), address(vault));
         assertEq(vault.debtCeiling(), CEILING);
+        assertEq(vault.stabilityFeeBps(), FEE_BPS);
+        assertEq(vault.treasury(), treasury);
+        assertEq(vault.rateIndex(), 1e27);
+        assertEq(vault.lastAccrual(), block.timestamp);
         assertEq(vault.owner(), address(this));
     }
 
-    function test_Constructor_RevertsOnZeroOracle() public {
+    function test_Constructor_RevertsOnZeroAddresses() public {
         vm.expectRevert(CollateralVault.InvalidAddress.selector);
-        new CollateralVault(address(0), CEILING);
+        new CollateralVault(address(0), CEILING, FEE_BPS, treasury);
+        vm.expectRevert(CollateralVault.InvalidAddress.selector);
+        new CollateralVault(address(oracle), CEILING, FEE_BPS, address(0));
     }
 
     function test_Constructor_RevertsOnCeilingAboveMax() public {
         uint256 tooHigh = vault.MAX_DEBT_CEILING() + 1;
         vm.expectRevert(CollateralVault.InvalidDebtCeiling.selector);
-        new CollateralVault(address(oracle), tooHigh);
+        new CollateralVault(address(oracle), tooHigh, FEE_BPS, treasury);
+    }
+
+    function test_Constructor_RevertsOnFeeAboveMax() public {
+        uint256 tooHigh = vault.MAX_STABILITY_FEE_BPS() + 1;
+        vm.expectRevert(CollateralVault.InvalidStabilityFee.selector);
+        new CollateralVault(address(oracle), CEILING, tooHigh, treasury);
     }
 
     function test_SetDebtCeiling() public {
@@ -285,11 +314,11 @@ contract CollateralVaultTest is Test {
 
     function test_Repay_WorksWhenPriceIsStale() public {
         _open(alice, 2 ether, 1000e18);
-        vm.warp(block.timestamp + 1 days);
+        vm.warp(block.timestamp + 1 days); // oracle not refreshed
 
         vm.prank(alice);
-        vault.repay(1000e18);
-        assertEq(vault.debtOf(alice), 0);
+        vault.repay(500e18);
+        assertLt(vault.debtOf(alice), 501e18);
     }
 
     function test_Repay_RevertsWhenExceedsDebt() public {
@@ -460,6 +489,127 @@ contract CollateralVaultTest is Test {
         vault.liquidate(alice, 1000e18);
     }
 
+    // ---------- interest ----------
+
+    function test_Interest_OneYearAtTwoPercent() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+
+        assertEq(vault.debtOf(alice), 1020e18);
+        assertEq(vault.totalDebt(), 1020e18);
+        // Nothing minted until someone calls accrue().
+        assertEq(vusd.balanceOf(treasury), 0);
+    }
+
+    function test_Interest_AccrueMintsToTreasury() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+
+        vm.expectEmit(address(vault));
+        emit InterestAccrued(1.02e27, 20e18);
+        vault.accrue();
+
+        assertEq(vault.rateIndex(), 1.02e27);
+        assertEq(vusd.balanceOf(treasury), 20e18);
+        assertEq(vusd.totalSupply(), vault.totalDebt());
+    }
+
+    function test_Interest_CompoundsAcrossAccruals() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days / 2);
+        vault.accrue();
+        vm.warp(block.timestamp + 365 days / 2);
+
+        // 1000 * 1.01 * 1.01 = 1020.1
+        assertEq(vault.debtOf(alice), 1020.1e18);
+    }
+
+    function test_Interest_AccrueTwiceInSameBlockIsNoOp() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        vault.accrue();
+        uint256 supply = vusd.totalSupply();
+        vault.accrue();
+        assertEq(vusd.totalSupply(), supply);
+    }
+
+    function test_Interest_ZeroFeeMeansNoInterest() public {
+        vault.setStabilityFee(0);
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+        assertEq(vault.debtOf(alice), 1000e18);
+    }
+
+    function test_Interest_IsAddedToBorrowedAmount() public {
+        _open(alice, 2 ether, 1000e18);
+        _skipAndRefresh(365 days);
+
+        vm.prank(alice);
+        vault.borrow(500e18);
+        // The new normalized amount rounds up, so the debt may be 1 wei higher (favors the protocol).
+        assertApproxEqAbs(vault.debtOf(alice), 1520e18, 1);
+        assertGe(vault.debtOf(alice), 1520e18);
+    }
+
+    function test_Interest_RepayAllIncludingInterest() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+        _fundFromTreasury(alice, 20e18);
+
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vault.totalNormalizedDebt(), 0);
+        assertEq(vusd.totalSupply(), 0);
+    }
+
+    function test_Interest_CountsTowardsDebtCeiling() public {
+        vault.setDebtCeiling(1000e18);
+        _open(alice, 2 ether, 1000e18);
+        _skipAndRefresh(30 days);
+
+        vm.prank(alice);
+        vm.expectRevert(CollateralVault.DebtCeilingExceeded.selector);
+        vault.borrow(10e18);
+    }
+
+    function test_Interest_CanMakePositionLiquidatable() public {
+        vault.setStabilityFee(vault.MAX_STABILITY_FEE_BPS()); // 20%
+        _openAliceAtMaxAndFundBob(); // HF 1.3 at a constant price
+
+        _skipAndRefresh(2 * 365 days); // debt 3000 -> ~4200
+        assertLt(vault.healthFactor(alice), 1e18);
+
+        vm.prank(bob);
+        vault.liquidate(alice, 1000e18);
+    }
+
+    function test_SetStabilityFee_AccruesAtOldRateFirst() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 365 days);
+
+        vm.expectEmit(address(vault));
+        emit StabilityFeeUpdated(FEE_BPS, 1000);
+        vault.setStabilityFee(1000); // 10%
+
+        assertEq(vault.debtOf(alice), 1020e18); // first year at 2%
+        vm.warp(block.timestamp + 365 days);
+        assertEq(vault.debtOf(alice), 1122e18); // second year at 10%
+    }
+
+    function test_SetStabilityFee_RevertsForNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vault.setStabilityFee(100);
+    }
+
+    function test_SetStabilityFee_RevertsAboveMax() public {
+        uint256 tooHigh = vault.MAX_STABILITY_FEE_BPS() + 1;
+        vm.expectRevert(CollateralVault.InvalidStabilityFee.selector);
+        vault.setStabilityFee(tooHigh);
+    }
+
     // ---------- fuzz ----------
 
     function testFuzz_BorrowWithinLtvIsAlwaysHealthy(uint256 collateral, uint256 price, uint256 amount) public {
@@ -478,6 +628,25 @@ contract CollateralVaultTest is Test {
 
         assertGe(vault.healthFactor(alice), 1e18);
         assertEq(vault.totalDebt(), vusd.totalSupply());
+    }
+
+    function testFuzz_InterestKeepsSupplyBackedByDebt(uint256 elapsed, uint256 repayAmount) public {
+        _open(alice, 10 ether, 5000e18);
+        _open(bob, 10 ether, 3333e18);
+        elapsed = bound(elapsed, 1, 10 * 365 days);
+        vm.warp(block.timestamp + elapsed);
+        vault.accrue();
+
+        repayAmount = bound(repayAmount, 1, 5000e18 - vault.MIN_DEBT());
+        vm.prank(alice);
+        vault.repay(repayAmount);
+
+        // Debts round up, so vUSD supply never exceeds what users owe (by at most a few wei).
+        uint256 supply = vusd.totalSupply();
+        uint256 debt = vault.totalDebt();
+        assertLe(supply, debt);
+        assertLe(debt - supply, 3);
+        assertLe(vault.debtOf(alice) + vault.debtOf(bob) - debt, 1);
     }
 
     function testFuzz_DepositThenWithdraw(uint96 depositAmount, uint96 withdrawAmount) public {

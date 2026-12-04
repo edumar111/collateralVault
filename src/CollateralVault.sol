@@ -12,13 +12,18 @@ import {VaultUSD} from "./VaultUSD.sol";
 /// Users deposit ETH as collateral and borrow vUSD, a stablecoin minted by
 /// this vault. If the collateral value drops too far relative to the debt,
 /// anyone can repay part of the debt and seize ETH at a discount (liquidation).
-/// @dev All USD amounts and prices use 18 decimals (WAD). Rounding always
-/// favors the protocol: collateral values and limits round down.
+/// Debt grows with a stability fee (annual interest) tracked by a global
+/// rate index, as in MakerDAO, Aave and Compound.
+/// @dev All USD amounts and prices use 18 decimals (WAD); the rate index uses 27 (RAY).
+/// Rounding always favors the protocol: collateral values and limits round down,
+/// debts round up.
 contract CollateralVault is Ownable2Step {
     using Math for uint256;
 
     uint256 private constant WAD = 1e18;
+    uint256 private constant RAY = 1e27;
     uint256 private constant BPS = 10_000;
+    uint256 private constant SECONDS_PER_YEAR = 365 days;
 
     // ---------- Risk parameters (basis points: 10_000 = 100%) ----------
 
@@ -34,19 +39,30 @@ contract CollateralVault is Ownable2Step {
     uint256 public constant MIN_DEBT = 10e18; // 10 vUSD
     /// @notice Hard cap on what the owner can set as debt ceiling.
     uint256 public constant MAX_DEBT_CEILING = 10_000_000e18;
+    /// @notice Hard cap on the annual stability fee the owner can set.
+    uint256 public constant MAX_STABILITY_FEE_BPS = 2_000; // 20%
     /// @notice Oracle prices older than this are rejected.
     uint256 public constant MAX_PRICE_AGE = 1 hours;
 
     IPriceOracle public immutable oracle;
     VaultUSD public immutable stablecoin;
+    /// @notice Receives the vUSD minted as interest.
+    address public immutable treasury;
 
-    /// @notice Max total vUSD that can be outstanding.
+    /// @notice Max total vUSD debt (including accrued interest) that can be outstanding.
     uint256 public debtCeiling;
-    /// @notice Sum of all users' debt. Always equals the vUSD total supply.
-    uint256 public totalDebt;
+    /// @notice Annual interest rate charged on debt, in basis points.
+    uint256 public stabilityFeeBps;
+
+    /// @notice Grows with interest: debt = normalizedDebt * rateIndex / RAY. Starts at 1.0 (RAY).
+    uint256 public rateIndex;
+    /// @notice Timestamp of the last rateIndex update.
+    uint256 public lastAccrual;
+    /// @notice Sum of all users' normalized debt.
+    uint256 public totalNormalizedDebt;
 
     mapping(address => uint256) public collateralOf; // ETH deposited by each user (wei)
-    mapping(address => uint256) public debtOf; // vUSD owed by each user (WAD)
+    mapping(address => uint256) public normalizedDebtOf; // debt divided by rateIndex at borrow time
 
     event Deposited(address indexed user, uint256 amount);
     event Withdrawn(address indexed user, uint256 amount);
@@ -54,6 +70,8 @@ contract CollateralVault is Ownable2Step {
     event Repaid(address indexed user, uint256 amount);
     event Liquidated(address indexed user, address indexed liquidator, uint256 debtCovered, uint256 collateralSeized);
     event DebtCeilingUpdated(uint256 oldCeiling, uint256 newCeiling);
+    event StabilityFeeUpdated(uint256 oldFeeBps, uint256 newFeeBps);
+    event InterestAccrued(uint256 newRateIndex, uint256 interest);
 
     error ZeroAmount();
     error InvalidAddress();
@@ -68,14 +86,28 @@ contract CollateralVault is Ownable2Step {
     error PositionHealthy();
     error CloseFactorExceeded();
     error InvalidDebtCeiling();
+    error InvalidStabilityFee();
 
     /// @param oracleAddress Address of a deployed IPriceOracle
     /// @param initialDebtCeiling Initial max total debt (WAD), at most MAX_DEBT_CEILING
-    constructor(address oracleAddress, uint256 initialDebtCeiling) Ownable(msg.sender) {
-        if (oracleAddress == address(0)) revert InvalidAddress();
+    /// @param initialStabilityFeeBps Initial annual interest in basis points (200 = 2%)
+    /// @param treasuryAddress Receives the interest
+    constructor(
+        address oracleAddress,
+        uint256 initialDebtCeiling,
+        uint256 initialStabilityFeeBps,
+        address treasuryAddress
+    ) Ownable(msg.sender) {
+        if (oracleAddress == address(0) || treasuryAddress == address(0)) {
+            revert InvalidAddress();
+        }
         oracle = IPriceOracle(oracleAddress);
+        treasury = treasuryAddress;
         stablecoin = new VaultUSD();
+        rateIndex = RAY;
+        lastAccrual = block.timestamp;
         _setDebtCeiling(initialDebtCeiling);
+        _setStabilityFee(initialStabilityFeeBps);
     }
 
     // ---------------------------------------------------------------------
@@ -97,7 +129,7 @@ contract CollateralVault is Ownable2Step {
         if (collateral < amount) revert InsufficientCollateral();
 
         uint256 remaining = collateral - amount;
-        uint256 debt = debtOf[msg.sender];
+        uint256 debt = debtOf(msg.sender);
         if (debt != 0 && debt > _maxBorrow(remaining, getEthPrice())) revert BorrowLimitExceeded();
 
         // Checks-effects-interactions: update state before sending ETH.
@@ -109,14 +141,20 @@ contract CollateralVault is Ownable2Step {
     /// @notice Borrows vUSD against the caller's collateral.
     function borrow(uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
-        uint256 newDebt = debtOf[msg.sender] + amount;
+        (uint256 index, uint256 interest) = _accrue();
+
+        // Round the normalized amount up so the recorded debt is never less than `amount`.
+        uint256 normalized = amount.mulDiv(RAY, index, Math.Rounding.Ceil);
+        uint256 newNormalized = normalizedDebtOf[msg.sender] + normalized;
+        uint256 newDebt = _toDebt(newNormalized, index);
         if (newDebt < MIN_DEBT) revert DebtBelowMinimum();
-        if (totalDebt + amount > debtCeiling) revert DebtCeilingExceeded();
+        if (_toDebt(totalNormalizedDebt + normalized, index) > debtCeiling) revert DebtCeilingExceeded();
         if (newDebt > _maxBorrow(collateralOf[msg.sender], getEthPrice())) revert BorrowLimitExceeded();
 
-        debtOf[msg.sender] = newDebt;
-        totalDebt += amount;
+        normalizedDebtOf[msg.sender] = newNormalized;
+        totalNormalizedDebt += normalized;
         emit Borrowed(msg.sender, amount);
+        _mintInterest(interest);
         stablecoin.mint(msg.sender, amount);
     }
 
@@ -124,17 +162,15 @@ contract CollateralVault is Ownable2Step {
     /// @param amount vUSD to repay, or type(uint256).max to repay all of it
     /// @dev Does not use the oracle, so debt can be repaid even if the oracle is down.
     function repay(uint256 amount) external {
-        uint256 debt = debtOf[msg.sender];
+        (uint256 index, uint256 interest) = _accrue();
+        uint256 debt = debtOf(msg.sender);
         if (amount == type(uint256).max) amount = debt;
         if (amount == 0) revert ZeroAmount();
         if (amount > debt) revert RepayExceedsDebt();
 
-        uint256 remaining = debt - amount;
-        if (remaining != 0 && remaining < MIN_DEBT) revert DebtBelowMinimum();
-
-        debtOf[msg.sender] = remaining;
-        totalDebt -= amount;
+        _reduceDebt(msg.sender, amount, debt, index);
         emit Repaid(msg.sender, amount);
+        _mintInterest(interest);
         stablecoin.burn(msg.sender, amount);
     }
 
@@ -147,25 +183,24 @@ contract CollateralVault is Ownable2Step {
     /// rest of the debt stays unbacked (bad debt): a known limitation of this design.
     function liquidate(address user, uint256 debtToCover) external {
         if (debtToCover == 0) revert ZeroAmount();
-        uint256 debt = debtOf[user];
+        (uint256 index, uint256 interest) = _accrue();
+        uint256 debt = debtOf(user);
         uint256 collateral = collateralOf[user];
         uint256 price = getEthPrice();
         if (_healthFactor(collateral, debt, price) >= WAD) revert PositionHealthy();
 
         uint256 maxCover = debt < 2 * MIN_DEBT ? debt : debt.mulDiv(CLOSE_FACTOR_BPS, BPS);
         if (debtToCover > maxCover) revert CloseFactorExceeded();
-        uint256 remainingDebt = debt - debtToCover;
-        if (remainingDebt != 0 && remainingDebt < MIN_DEBT) revert DebtBelowMinimum();
 
         // ETH equal to the debt covered plus the bonus, capped at the user's collateral.
         uint256 seized = debtToCover.mulDiv((BPS + LIQUIDATION_BONUS_BPS) * WAD, BPS * price);
         if (seized > collateral) seized = collateral;
 
-        debtOf[user] = remainingDebt;
-        totalDebt -= debtToCover;
+        _reduceDebt(user, debtToCover, debt, index);
         collateralOf[user] = collateral - seized;
         emit Liquidated(user, msg.sender, debtToCover, seized);
 
+        _mintInterest(interest);
         stablecoin.burn(msg.sender, debtToCover);
         _sendEth(msg.sender, seized);
     }
@@ -177,6 +212,26 @@ contract CollateralVault is Ownable2Step {
     /// @notice Updates the debt ceiling. Setting it below totalDebt only blocks new borrowing.
     function setDebtCeiling(uint256 newCeiling) external onlyOwner {
         _setDebtCeiling(newCeiling);
+    }
+
+    /// @notice Updates the annual stability fee. Interest up to now accrues at the old rate.
+    function setStabilityFee(uint256 newFeeBps) external onlyOwner {
+        (, uint256 interest) = _accrue();
+        _setStabilityFee(newFeeBps);
+        _mintInterest(interest);
+    }
+
+    // ---------------------------------------------------------------------
+    // Interest
+    // ---------------------------------------------------------------------
+
+    /// @notice Brings rateIndex up to date and mints the new interest to the treasury.
+    /// @dev Every function that changes debt does the same internally; anyone may call it.
+    /// @return index The updated rate index (RAY)
+    function accrue() external returns (uint256 index) {
+        uint256 interest;
+        (index, interest) = _accrue();
+        _mintInterest(interest);
     }
 
     // ---------------------------------------------------------------------
@@ -193,6 +248,16 @@ contract CollateralVault is Ownable2Step {
         return price;
     }
 
+    /// @notice Current debt of a user including accrued interest (WAD, rounded up).
+    function debtOf(address user) public view returns (uint256) {
+        return _toDebt(normalizedDebtOf[user], _currentIndex());
+    }
+
+    /// @notice Total debt of all users including accrued interest (WAD).
+    function totalDebt() external view returns (uint256) {
+        return _toDebt(totalNormalizedDebt, _currentIndex());
+    }
+
     /// @notice USD value (WAD) of a user's collateral.
     function collateralValueUsd(address user) external view returns (uint256) {
         return _collateralValue(collateralOf[user], getEthPrice());
@@ -206,14 +271,14 @@ contract CollateralVault is Ownable2Step {
     /// @notice How much more vUSD the user can borrow right now (ignoring the debt ceiling).
     function availableToBorrow(address user) external view returns (uint256) {
         uint256 maxDebt = maxBorrowUsd(user);
-        uint256 debt = debtOf[user];
+        uint256 debt = debtOf(user);
         return maxDebt > debt ? maxDebt - debt : 0;
     }
 
     /// @notice Health factor (WAD). Below 1e18 the position can be liquidated.
     /// Returns type(uint256).max when the user has no debt.
     function healthFactor(address user) external view returns (uint256) {
-        uint256 debt = debtOf[user];
+        uint256 debt = debtOf(user);
         if (debt == 0) return type(uint256).max;
         return _healthFactor(collateralOf[user], debt, getEthPrice());
     }
@@ -221,6 +286,55 @@ contract CollateralVault is Ownable2Step {
     // ---------------------------------------------------------------------
     // Internal
     // ---------------------------------------------------------------------
+
+    /// @dev Updates rateIndex to now and returns the interest earned since the last update.
+    /// The caller mints that interest after its own state changes (checks-effects-interactions).
+    /// Interest is linear within each period and compounds across periods.
+    function _accrue() private returns (uint256 index, uint256 interest) {
+        uint256 oldIndex = rateIndex;
+        // forge-lint: disable-next-line(block-timestamp)
+        if (block.timestamp == lastAccrual) return (oldIndex, 0);
+
+        index = _currentIndex();
+        rateIndex = index;
+        lastAccrual = block.timestamp;
+
+        // Rounded down while debts round up, so vUSD supply never exceeds total debt.
+        interest = totalNormalizedDebt.mulDiv(index - oldIndex, RAY);
+        emit InterestAccrued(index, interest);
+    }
+
+    function _mintInterest(uint256 interest) private {
+        if (interest != 0) stablecoin.mint(treasury, interest);
+    }
+
+    /// @dev rateIndex as it would be after accrue() now: index * (1 + fee * elapsed / year).
+    function _currentIndex() private view returns (uint256) {
+        uint256 elapsed = block.timestamp - lastAccrual;
+        // Interest is per second; a few seconds of timestamp drift changes it negligibly.
+        // forge-lint: disable-next-line(block-timestamp)
+        if (elapsed == 0 || stabilityFeeBps == 0) return rateIndex;
+        uint256 growth = RAY + RAY.mulDiv(stabilityFeeBps * elapsed, BPS * SECONDS_PER_YEAR);
+        return rateIndex.mulDiv(growth, RAY);
+    }
+
+    function _toDebt(uint256 normalized, uint256 index) private pure returns (uint256) {
+        return normalized.mulDiv(index, RAY, Math.Rounding.Ceil);
+    }
+
+    /// @dev Lowers `user`'s debt by `amount` (<= `debt`). Paying the whole debt clears it
+    /// exactly; partial payments round the normalized reduction down.
+    function _reduceDebt(address user, uint256 amount, uint256 debt, uint256 index) private {
+        uint256 normalized = normalizedDebtOf[user];
+        uint256 reduction = amount == debt ? normalized : amount.mulDiv(RAY, index);
+        uint256 remainingNormalized = normalized - reduction;
+
+        uint256 remainingDebt = _toDebt(remainingNormalized, index);
+        if (remainingDebt != 0 && remainingDebt < MIN_DEBT) revert DebtBelowMinimum();
+
+        normalizedDebtOf[user] = remainingNormalized;
+        totalNormalizedDebt -= reduction;
+    }
 
     function _collateralValue(uint256 collateral, uint256 price) private pure returns (uint256) {
         return collateral.mulDiv(price, WAD);
@@ -237,13 +351,23 @@ contract CollateralVault is Ownable2Step {
 
     function _setDebtCeiling(uint256 newCeiling) private {
         if (newCeiling > MAX_DEBT_CEILING) revert InvalidDebtCeiling();
+        uint256 oldCeiling = debtCeiling;
+        debtCeiling = newCeiling;
         // Only flagged because the constructor deploys VaultUSD first; that call cannot reenter.
         // forge-lint: disable-next-line(reentrancy-events)
-        emit DebtCeilingUpdated(debtCeiling, newCeiling);
-        debtCeiling = newCeiling;
+        emit DebtCeilingUpdated(oldCeiling, newCeiling);
     }
 
     /// @dev `to` is always msg.sender (withdrawer or liquidator), never an arbitrary address.
+    function _setStabilityFee(uint256 newFeeBps) private {
+        if (newFeeBps > MAX_STABILITY_FEE_BPS) revert InvalidStabilityFee();
+        uint256 oldFeeBps = stabilityFeeBps;
+        stabilityFeeBps = newFeeBps;
+        // Only flagged because the constructor deploys VaultUSD first; that call cannot reenter.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit StabilityFeeUpdated(oldFeeBps, newFeeBps);
+    }
+
     function _sendEth(address to, uint256 amount) private {
         // forge-lint: disable-next-line(arbitrary-send-eth)
         (bool ok,) = to.call{value: amount}("");
