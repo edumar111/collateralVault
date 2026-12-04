@@ -58,10 +58,9 @@ contract CollateralVaultTest is Test {
         vm.stopPrank();
     }
 
-    /// @dev Moves time forward and refreshes the oracle so the price is not stale.
-    function _skipAndRefresh(uint256 seconds_) internal {
+    /// @dev Moves time forward (the mock oracle never goes stale).
+    function _skip(uint256 seconds_) internal {
         vm.warp(block.timestamp + seconds_);
-        oracle.setPrice(oracle.price());
     }
 
     /// @dev Gives `user` vUSD from the treasury's accrued interest (to repay interest).
@@ -169,9 +168,9 @@ contract CollateralVaultTest is Test {
         assertEq(alice.balance, 98.5 ether);
     }
 
-    function test_Withdraw_WithoutDebtWorksWhenPriceIsStale() public {
+    function test_Withdraw_WithoutDebtWorksWhenOracleIsDown() public {
         _open(alice, 1 ether, 0);
-        vm.warp(block.timestamp + 1 days);
+        oracle.setDown(true);
 
         vm.prank(alice);
         vault.withdraw(1 ether);
@@ -268,13 +267,22 @@ contract CollateralVaultTest is Test {
         vault.borrow(10e18);
     }
 
-    function test_Borrow_RevertsWhenPriceIsStale() public {
+    function test_Borrow_RevertsWhenOracleIsDown() public {
         _open(alice, 2 ether, 0);
-        vm.warp(block.timestamp + vault.MAX_PRICE_AGE() + 1);
+        oracle.setDown(true);
 
         vm.prank(alice);
-        vm.expectRevert(CollateralVault.StalePrice.selector);
+        vm.expectRevert(MockPriceOracle.OracleDown.selector);
         vault.borrow(100e18);
+    }
+
+    function test_Withdraw_WithDebtRevertsWhenOracleIsDown() public {
+        _open(alice, 2 ether, 1000e18);
+        oracle.setDown(true);
+
+        vm.prank(alice);
+        vm.expectRevert(MockPriceOracle.OracleDown.selector);
+        vault.withdraw(0.1 ether);
     }
 
     function test_Borrow_RevertsWhenPriceIsZero() public {
@@ -312,9 +320,10 @@ contract CollateralVaultTest is Test {
         assertEq(vault.healthFactor(alice), type(uint256).max);
     }
 
-    function test_Repay_WorksWhenPriceIsStale() public {
+    function test_Repay_WorksWhenOracleIsDown() public {
         _open(alice, 2 ether, 1000e18);
-        vm.warp(block.timestamp + 1 days); // oracle not refreshed
+        vm.warp(block.timestamp + 1 days);
+        oracle.setDown(true);
 
         vm.prank(alice);
         vault.repay(500e18);
@@ -374,15 +383,17 @@ contract CollateralVaultTest is Test {
         assertLt(vault.healthFactor(alice), 1e18);
     }
 
-    function test_GetEthPrice_AcceptsPriceExactlyMaxAge() public {
-        vm.warp(block.timestamp + vault.MAX_PRICE_AGE());
-        assertEq(vault.getEthPrice(), ETH_PRICE);
+    function test_GetEthPrice_BubblesUpOracleRevert() public {
+        oracle.setDown(true);
+        vm.expectRevert(MockPriceOracle.OracleDown.selector);
+        vault.getEthPrice();
     }
 
-    function test_GetEthPrice_RevertsWhenStale() public {
-        vm.warp(block.timestamp + vault.MAX_PRICE_AGE() + 1);
-        vm.expectRevert(CollateralVault.StalePrice.selector);
-        vault.getEthPrice();
+    function test_Views_WithoutDebtDoNotNeedOracle() public {
+        _open(alice, 1 ether, 0);
+        oracle.setDown(true);
+        assertEq(vault.healthFactor(alice), type(uint256).max);
+        assertEq(vault.debtOf(alice), 0);
     }
 
     // ---------- liquidation ----------
@@ -479,13 +490,13 @@ contract CollateralVaultTest is Test {
         vault.liquidate(alice, 1000e18);
     }
 
-    function test_Liquidate_RevertsWhenPriceIsStale() public {
+    function test_Liquidate_RevertsWhenOracleIsDown() public {
         _openAliceAtMaxAndFundBob();
         oracle.setPrice(2000e18);
-        vm.warp(block.timestamp + vault.MAX_PRICE_AGE() + 1);
+        oracle.setDown(true);
 
         vm.prank(bob);
-        vm.expectRevert(CollateralVault.StalePrice.selector);
+        vm.expectRevert(MockPriceOracle.OracleDown.selector);
         vault.liquidate(alice, 1000e18);
     }
 
@@ -542,7 +553,7 @@ contract CollateralVaultTest is Test {
 
     function test_Interest_IsAddedToBorrowedAmount() public {
         _open(alice, 2 ether, 1000e18);
-        _skipAndRefresh(365 days);
+        _skip(365 days);
 
         vm.prank(alice);
         vault.borrow(500e18);
@@ -567,7 +578,7 @@ contract CollateralVaultTest is Test {
     function test_Interest_CountsTowardsDebtCeiling() public {
         vault.setDebtCeiling(1000e18);
         _open(alice, 2 ether, 1000e18);
-        _skipAndRefresh(30 days);
+        _skip(30 days);
 
         vm.prank(alice);
         vm.expectRevert(CollateralVault.DebtCeilingExceeded.selector);
@@ -578,7 +589,7 @@ contract CollateralVaultTest is Test {
         vault.setStabilityFee(vault.MAX_STABILITY_FEE_BPS()); // 20%
         _openAliceAtMaxAndFundBob(); // HF 1.3 at a constant price
 
-        _skipAndRefresh(2 * 365 days); // debt 3000 -> ~4200
+        _skip(2 * 365 days); // debt 3000 -> ~4200
         assertLt(vault.healthFactor(alice), 1e18);
 
         vm.prank(bob);

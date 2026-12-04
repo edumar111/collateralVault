@@ -3,10 +3,13 @@ pragma solidity 0.8.24;
 
 import {IPriceOracle} from "../../src/IPriceOracle.sol";
 
-/// @notice Test-only oracle: anyone can set the price and its timestamp.
+/// @notice Test-only oracle: anyone can set the price or make it revert (simulating an outage).
 contract MockPriceOracle is IPriceOracle {
     uint256 public price;
     uint256 public updatedAt;
+    bool public down;
+
+    error OracleDown();
 
     constructor(uint256 initialPrice) {
         setPrice(initialPrice);
@@ -18,11 +21,12 @@ contract MockPriceOracle is IPriceOracle {
         updatedAt = block.timestamp;
     }
 
-    function setUpdatedAt(uint256 timestamp) external {
-        updatedAt = timestamp;
+    function setDown(bool down_) external {
+        down = down_;
     }
 
     function getLatestPrice() external view returns (uint256, uint256) {
+        if (down) revert OracleDown();
         return (price, updatedAt);
     }
 }

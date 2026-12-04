@@ -41,8 +41,6 @@ contract CollateralVault is Ownable2Step {
     uint256 public constant MAX_DEBT_CEILING = 10_000_000e18;
     /// @notice Hard cap on the annual stability fee the owner can set.
     uint256 public constant MAX_STABILITY_FEE_BPS = 2_000; // 20%
-    /// @notice Oracle prices older than this are rejected.
-    uint256 public constant MAX_PRICE_AGE = 1 hours;
 
     IPriceOracle public immutable oracle;
     VaultUSD public immutable stablecoin;
@@ -76,7 +74,6 @@ contract CollateralVault is Ownable2Step {
     error ZeroAmount();
     error InvalidAddress();
     error InsufficientCollateral();
-    error StalePrice();
     error InvalidPrice();
     error TransferFailed();
     error BorrowLimitExceeded();
@@ -122,7 +119,7 @@ contract CollateralVault is Ownable2Step {
     }
 
     /// @notice Withdraws ETH collateral. With open debt, the position must stay within the LTV.
-    /// @dev Users without debt can withdraw even if the oracle is stale or down.
+    /// @dev Users without debt can withdraw even if the oracle reverts.
     function withdraw(uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
         uint256 collateral = collateralOf[msg.sender];
@@ -160,7 +157,7 @@ contract CollateralVault is Ownable2Step {
 
     /// @notice Repays the caller's debt by burning their vUSD.
     /// @param amount vUSD to repay, or type(uint256).max to repay all of it
-    /// @dev Does not use the oracle, so debt can be repaid even if the oracle is down.
+    /// @dev Does not use the oracle, so debt can be repaid even if the oracle reverts.
     function repay(uint256 amount) external {
         (uint256 index, uint256 interest) = _accrue();
         uint256 debt = debtOf(msg.sender);
@@ -238,13 +235,14 @@ contract CollateralVault is Ownable2Step {
     // Views
     // ---------------------------------------------------------------------
 
-    /// @notice Latest ETH/USD price (WAD) from the oracle, rejecting stale or zero prices.
+    /// @notice Latest ETH/USD price (WAD) from the oracle.
+    /// @dev The oracle validates freshness and L2 sequencer status and reverts if the
+    /// price must not be used; that revert bubbles up. This only rejects a zero price.
     function getEthPrice() public view returns (uint256) {
-        (uint256 price, uint256 timestamp) = oracle.getLatestPrice();
+        // The timestamp is already validated by the oracle.
+        // forge-lint: disable-next-line(unused-return)
+        (uint256 price,) = oracle.getLatestPrice();
         if (price == 0) revert InvalidPrice();
-        // Staleness check over minutes/hours: sequencer timestamp drift is irrelevant at this scale.
-        // forge-lint: disable-next-line(block-timestamp)
-        if (block.timestamp - timestamp > MAX_PRICE_AGE) revert StalePrice();
         return price;
     }
 
