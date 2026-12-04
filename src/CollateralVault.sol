@@ -3,6 +3,8 @@ pragma solidity 0.8.24;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {IPriceOracle} from "./IPriceOracle.sol";
 import {VaultUSD} from "./VaultUSD.sol";
@@ -17,7 +19,13 @@ import {VaultUSD} from "./VaultUSD.sol";
 /// @dev All USD amounts and prices use 18 decimals (WAD); the rate index uses 27 (RAY).
 /// Rounding always favors the protocol: collateral values and limits round down,
 /// debts round up.
-contract CollateralVault is Ownable2Step {
+///
+/// Admin powers are deliberately narrow: the owner (a Safe multisig in production) can
+/// only tune the debt ceiling and stability fee within hard caps, set the guardian, and
+/// pause/unpause. It can never change the oracle or move user funds. While paused, users
+/// can still repay, liquidations still run, and debt-free collateral can always be
+/// withdrawn, so pausing can never trap funds.
+contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     using Math for uint256;
 
     uint256 private constant WAD = 1e18;
@@ -49,6 +57,8 @@ contract CollateralVault is Ownable2Step {
 
     /// @notice Max total vUSD debt (including accrued interest) that can be outstanding.
     uint256 public debtCeiling;
+    /// @notice Can pause (not unpause) in an emergency, faster than the multisig owner.
+    address public guardian;
     /// @notice Annual interest rate charged on debt, in basis points.
     uint256 public stabilityFeeBps;
 
@@ -70,6 +80,7 @@ contract CollateralVault is Ownable2Step {
     event DebtCeilingUpdated(uint256 oldCeiling, uint256 newCeiling);
     event StabilityFeeUpdated(uint256 oldFeeBps, uint256 newFeeBps);
     event InterestAccrued(uint256 newRateIndex, uint256 interest);
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     error ZeroAmount();
     error InvalidAddress();
@@ -84,6 +95,8 @@ contract CollateralVault is Ownable2Step {
     error CloseFactorExceeded();
     error InvalidDebtCeiling();
     error InvalidStabilityFee();
+    error NotOwnerOrGuardian();
+    error RenounceDisabled();
 
     /// @param oracleAddress Address of a deployed IPriceOracle
     /// @param initialDebtCeiling Initial max total debt (WAD), at most MAX_DEBT_CEILING
@@ -112,22 +125,25 @@ contract CollateralVault is Ownable2Step {
     // ---------------------------------------------------------------------
 
     /// @notice Deposits ETH as collateral.
-    function deposit() external payable {
+    function deposit() external payable nonReentrant whenNotPaused {
         if (msg.value == 0) revert ZeroAmount();
         collateralOf[msg.sender] += msg.value;
         emit Deposited(msg.sender, msg.value);
     }
 
     /// @notice Withdraws ETH collateral. With open debt, the position must stay within the LTV.
-    /// @dev Users without debt can withdraw even if the oracle reverts.
-    function withdraw(uint256 amount) external {
+    /// @dev Users without debt can withdraw even if the oracle reverts or the vault is paused.
+    function withdraw(uint256 amount) external nonReentrant {
         if (amount == 0) revert ZeroAmount();
         uint256 collateral = collateralOf[msg.sender];
         if (collateral < amount) revert InsufficientCollateral();
 
         uint256 remaining = collateral - amount;
         uint256 debt = debtOf(msg.sender);
-        if (debt != 0 && debt > _maxBorrow(remaining, getEthPrice())) revert BorrowLimitExceeded();
+        if (debt != 0) {
+            _requireNotPaused();
+            if (debt > _maxBorrow(remaining, getEthPrice())) revert BorrowLimitExceeded();
+        }
 
         // Checks-effects-interactions: update state before sending ETH.
         collateralOf[msg.sender] = remaining;
@@ -136,7 +152,7 @@ contract CollateralVault is Ownable2Step {
     }
 
     /// @notice Borrows vUSD against the caller's collateral.
-    function borrow(uint256 amount) external {
+    function borrow(uint256 amount) external nonReentrant whenNotPaused {
         if (amount == 0) revert ZeroAmount();
         (uint256 index, uint256 interest) = _accrue();
 
@@ -157,8 +173,8 @@ contract CollateralVault is Ownable2Step {
 
     /// @notice Repays the caller's debt by burning their vUSD.
     /// @param amount vUSD to repay, or type(uint256).max to repay all of it
-    /// @dev Does not use the oracle, so debt can be repaid even if the oracle reverts.
-    function repay(uint256 amount) external {
+    /// @dev Works while paused and does not use the oracle, so debt can always be repaid.
+    function repay(uint256 amount) external nonReentrant {
         (uint256 index, uint256 interest) = _accrue();
         uint256 debt = debtOf(msg.sender);
         if (amount == type(uint256).max) amount = debt;
@@ -178,7 +194,8 @@ contract CollateralVault is Ownable2Step {
     /// positions under 2 * MIN_DEBT, which can be closed fully. If the collateral is
     /// worth less than the debt plus bonus, the liquidator receives all of it and the
     /// rest of the debt stays unbacked (bad debt): a known limitation of this design.
-    function liquidate(address user, uint256 debtToCover) external {
+    /// Works while paused, so unhealthy positions do not keep accumulating bad debt.
+    function liquidate(address user, uint256 debtToCover) external nonReentrant {
         if (debtToCover == 0) revert ZeroAmount();
         (uint256 index, uint256 interest) = _accrue();
         uint256 debt = debtOf(user);
@@ -209,6 +226,32 @@ contract CollateralVault is Ownable2Step {
     /// @notice Updates the debt ceiling. Setting it below totalDebt only blocks new borrowing.
     function setDebtCeiling(uint256 newCeiling) external onlyOwner {
         _setDebtCeiling(newCeiling);
+    }
+
+    /// @notice Pauses deposits, borrowing and withdrawals of collateral that backs debt.
+    /// Callable by the owner or the guardian.
+    function pause() external {
+        if (msg.sender != owner() && msg.sender != guardian) revert NotOwnerOrGuardian();
+        _pause();
+    }
+
+    /// @notice Unpauses. Only the owner, so a compromised guardian cannot undo a pause.
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    /// @notice Sets the guardian, or address(0) to remove it.
+    // address(0) is allowed on purpose: it removes the guardian.
+    // forge-lint: disable-next-line(missing-zero-check)
+    function setGuardian(address newGuardian) external onlyOwner {
+        address oldGuardian = guardian;
+        guardian = newGuardian;
+        emit GuardianUpdated(oldGuardian, newGuardian);
+    }
+
+    /// @notice Disabled: without an owner the vault could never be unpaused or tuned.
+    function renounceOwnership() public view override onlyOwner {
+        revert RenounceDisabled();
     }
 
     /// @notice Updates the annual stability fee. Interest up to now accrues at the old rate.

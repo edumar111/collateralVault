@@ -4,6 +4,8 @@ pragma solidity 0.8.24;
 import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {CollateralVault} from "../src/CollateralVault.sol";
 import {VaultUSD} from "../src/VaultUSD.sol";
 import {MockPriceOracle} from "./mocks/MockPriceOracle.sol";
@@ -16,6 +18,44 @@ contract RejectsEth {
 
     function withdraw(CollateralVault vault, uint256 amount) external {
         vault.withdraw(amount);
+    }
+}
+
+/// @dev Re-enters the vault when it receives ETH and records the revert reason.
+contract ReentrantAttacker {
+    CollateralVault internal immutable vault;
+    bytes public reentryCall;
+    bytes4 public caughtError;
+
+    constructor(CollateralVault vault_) {
+        vault = vault_;
+    }
+
+    function setReentryCall(bytes calldata data) external {
+        reentryCall = data;
+    }
+
+    function deposit() external payable {
+        vault.deposit{value: msg.value}();
+    }
+
+    function borrow(uint256 amount) external {
+        vault.borrow(amount);
+    }
+
+    function withdraw(uint256 amount) external {
+        vault.withdraw(amount);
+    }
+
+    function liquidate(address user, uint256 amount) external {
+        vault.liquidate(user, amount);
+    }
+
+    receive() external payable {
+        if (reentryCall.length == 0) return;
+        (bool ok, bytes memory reason) = address(vault).call(reentryCall);
+        require(!ok, "reentry succeeded");
+        caughtError = bytes4(reason);
     }
 }
 
@@ -40,6 +80,7 @@ contract CollateralVaultTest is Test {
     event DebtCeilingUpdated(uint256 oldCeiling, uint256 newCeiling);
     event StabilityFeeUpdated(uint256 oldFeeBps, uint256 newFeeBps);
     event InterestAccrued(uint256 newRateIndex, uint256 interest);
+    event GuardianUpdated(address indexed oldGuardian, address indexed newGuardian);
 
     function setUp() public {
         oracle = new MockPriceOracle(ETH_PRICE);
@@ -619,6 +660,156 @@ contract CollateralVaultTest is Test {
         uint256 tooHigh = vault.MAX_STABILITY_FEE_BPS() + 1;
         vm.expectRevert(CollateralVault.InvalidStabilityFee.selector);
         vault.setStabilityFee(tooHigh);
+    }
+
+    // ---------- pause & guardian ----------
+
+    function _pausedWithAliceDebt() internal {
+        _open(alice, 2 ether, 1000e18);
+        vault.pause();
+    }
+
+    function test_Pause_ByOwnerAndGuardian() public {
+        address guardian = makeAddr("guardian");
+        vault.setGuardian(guardian);
+
+        vm.prank(guardian);
+        vault.pause();
+        assertTrue(vault.paused());
+
+        vault.unpause();
+        vault.pause(); // owner can pause too
+        assertTrue(vault.paused());
+    }
+
+    function test_Pause_RevertsForOthers() public {
+        vm.prank(alice);
+        vm.expectRevert(CollateralVault.NotOwnerOrGuardian.selector);
+        vault.pause();
+    }
+
+    function test_Unpause_OnlyOwnerNotGuardian() public {
+        address guardian = makeAddr("guardian");
+        vault.setGuardian(guardian);
+        vault.pause();
+
+        vm.prank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, guardian));
+        vault.unpause();
+
+        vault.unpause();
+        assertFalse(vault.paused());
+    }
+
+    function test_SetGuardian_EmitsAndCanBeRemoved() public {
+        address guardian = makeAddr("guardian");
+        vm.expectEmit(address(vault));
+        emit GuardianUpdated(address(0), guardian);
+        vault.setGuardian(guardian);
+        assertEq(vault.guardian(), guardian);
+
+        vault.setGuardian(address(0));
+        vm.prank(guardian);
+        vm.expectRevert(CollateralVault.NotOwnerOrGuardian.selector);
+        vault.pause();
+    }
+
+    function test_SetGuardian_RevertsForNonOwner() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vault.setGuardian(alice);
+    }
+
+    function test_RenounceOwnership_IsDisabled() public {
+        vm.expectRevert(CollateralVault.RenounceDisabled.selector);
+        vault.renounceOwnership();
+        assertEq(vault.owner(), address(this));
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, alice));
+        vault.renounceOwnership();
+    }
+
+    function test_Paused_BlocksDepositBorrowAndDebtWithdraw() public {
+        _pausedWithAliceDebt();
+
+        vm.startPrank(alice);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        vault.deposit{value: 1 ether}();
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        vault.borrow(100e18);
+        vm.expectRevert(Pausable.EnforcedPause.selector);
+        vault.withdraw(0.1 ether);
+        vm.stopPrank();
+    }
+
+    function test_Paused_UsersCanStillExitByRepaying() public {
+        _pausedWithAliceDebt();
+
+        vm.startPrank(alice);
+        vault.repay(type(uint256).max);
+        vault.withdraw(2 ether); // debt-free withdraw ignores the pause
+        vm.stopPrank();
+
+        assertEq(vault.collateralOf(alice), 0);
+        assertEq(alice.balance, 100 ether);
+    }
+
+    function test_Paused_DebtFreeWithdrawWorks() public {
+        _open(alice, 1 ether, 0);
+        vault.pause();
+        vm.prank(alice);
+        vault.withdraw(1 ether);
+        assertEq(vault.collateralOf(alice), 0);
+    }
+
+    function test_Paused_LiquidationsStillWork() public {
+        _openAliceAtMaxAndFundBob();
+        vault.pause();
+        oracle.setPrice(2000e18);
+
+        vm.prank(bob);
+        vault.liquidate(alice, 1500e18);
+        assertEq(vault.debtOf(alice), 1500e18);
+    }
+
+    // ---------- reentrancy ----------
+
+    function test_Reentrancy_WithdrawCannotReenterWithdraw() public {
+        ReentrantAttacker attacker = new ReentrantAttacker(vault);
+        attacker.deposit{value: 2 ether}();
+        attacker.setReentryCall(abi.encodeCall(CollateralVault.withdraw, (1 ether)));
+
+        attacker.withdraw(1 ether);
+
+        assertEq(attacker.caughtError(), ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(vault.collateralOf(address(attacker)), 1 ether);
+        assertEq(address(vault).balance, 1 ether);
+    }
+
+    function test_Reentrancy_WithdrawCannotReenterBorrow() public {
+        ReentrantAttacker attacker = new ReentrantAttacker(vault);
+        attacker.deposit{value: 2 ether}();
+        attacker.setReentryCall(abi.encodeCall(CollateralVault.borrow, (1000e18)));
+
+        attacker.withdraw(1 ether);
+
+        assertEq(attacker.caughtError(), ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(vault.debtOf(address(attacker)), 0);
+    }
+
+    function test_Reentrancy_LiquidationPayoutCannotReenter() public {
+        ReentrantAttacker attacker = new ReentrantAttacker(vault);
+        attacker.deposit{value: 10 ether}();
+        attacker.borrow(5000e18); // vUSD to liquidate with
+        _open(alice, 2 ether, 3000e18);
+        oracle.setPrice(2000e18);
+
+        attacker.setReentryCall(abi.encodeCall(CollateralVault.liquidate, (alice, 100e18)));
+        attacker.liquidate(alice, 1000e18);
+
+        assertEq(attacker.caughtError(), ReentrancyGuardTransient.ReentrancyGuardReentrantCall.selector);
+        assertEq(vault.debtOf(alice), 2000e18); // only the outer liquidation applied
     }
 
     // ---------- fuzz ----------
