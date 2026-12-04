@@ -10,6 +10,8 @@ const MESSAGES: Record<string, string> = {
   DebtCeilingExceeded: "The protocol's debt ceiling has been reached.",
   DebtBelowMinimum: "Debt must be either zero or at least 10 vUSD.",
   RepayExceedsDebt: "That is more than you owe.",
+  InsufficientTreasuryVusd:
+    "The treasury does not hold enough vUSD to cover your interest. Buy the missing vUSD on a market, then repay.",
   PositionHealthy: "This position is healthy (health factor ≥ 1) and cannot be liquidated.",
   CloseFactorExceeded: "At most 50% of a position's debt can be liquidated per transaction.",
   EnforcedPause: "The vault is paused: borrowing and withdrawing collateral that backs debt are disabled.",

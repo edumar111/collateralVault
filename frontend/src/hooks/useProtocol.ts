@@ -1,7 +1,7 @@
 "use client";
 
 import { useReadContracts } from "wagmi";
-import { VAULT, vaultAbi } from "@/config/contracts";
+import { TREASURY, VAULT, VUSD, vaultAbi, vaultUsdAbi } from "@/config/contracts";
 
 const vault = { address: VAULT, abi: vaultAbi } as const;
 
@@ -23,6 +23,9 @@ export function useProtocol() {
       { ...vault, functionName: "ROUNDING_TOLERANCE" },
       { ...vault, functionName: "owner" },
       { ...vault, functionName: "guardian" },
+      { ...vault, functionName: "totalNormalizedDebt" },
+      { ...vault, functionName: "rateIndex" },
+      { address: VUSD, abi: vaultUsdAbi, functionName: "balanceOf", args: [TREASURY] },
     ],
     query: { refetchInterval: 15_000 },
   });
@@ -47,6 +50,9 @@ export function useProtocol() {
     roundingTolerance: ok<bigint>(10),
     owner: ok<`0x${string}`>(11),
     guardian: ok<`0x${string}`>(12),
+    totalNormalizedDebt: ok<bigint>(13),
+    rateIndex: ok<bigint>(14),
+    treasuryVusd: ok<bigint>(15),
   };
 }
 

@@ -3,7 +3,7 @@
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA68F2B63B01405ac57dE43f8d03d1A59c412ffe3)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x90800ebC3A4af1E36D40c959306c78B5ce1d4039)
  */
 export const chainlinkOracleAbi = [
   {
@@ -80,14 +80,14 @@ export const chainlinkOracleAbi = [
 ] as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA68F2B63B01405ac57dE43f8d03d1A59c412ffe3)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x90800ebC3A4af1E36D40c959306c78B5ce1d4039)
  */
 export const chainlinkOracleAddress = {
-  42161: '0xA68F2B63B01405ac57dE43f8d03d1A59c412ffe3',
+  42161: '0x90800ebC3A4af1E36D40c959306c78B5ce1d4039',
 } as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA68F2B63B01405ac57dE43f8d03d1A59c412ffe3)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x90800ebC3A4af1E36D40c959306c78B5ce1d4039)
  */
 export const chainlinkOracleConfig = {
   address: chainlinkOracleAddress,
@@ -99,7 +99,7 @@ export const chainlinkOracleConfig = {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x8E66255C021B964ca51B47c97d6761F3d01adB63)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x4eF5d520A851f18f63dE3fe051592D981ED03F87)
  */
 export const collateralVaultAbi = [
   {
@@ -602,6 +602,26 @@ export const collateralVaultAbi = [
     type: 'event',
     anonymous: false,
     inputs: [
+      { name: 'user', internalType: 'address', type: 'address', indexed: true },
+      {
+        name: 'vusdFromTreasury',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+      {
+        name: 'ethToTreasury',
+        internalType: 'uint256',
+        type: 'uint256',
+        indexed: false,
+      },
+    ],
+    name: 'ShortfallCoveredByTreasury',
+  },
+  {
+    type: 'event',
+    anonymous: false,
+    inputs: [
       {
         name: 'oldFeeBps',
         internalType: 'uint256',
@@ -651,6 +671,7 @@ export const collateralVaultAbi = [
   { type: 'error', inputs: [], name: 'EnforcedPause' },
   { type: 'error', inputs: [], name: 'ExpectedPause' },
   { type: 'error', inputs: [], name: 'InsufficientCollateral' },
+  { type: 'error', inputs: [], name: 'InsufficientTreasuryVusd' },
   { type: 'error', inputs: [], name: 'InvalidAddress' },
   { type: 'error', inputs: [], name: 'InvalidDebtCeiling' },
   { type: 'error', inputs: [], name: 'InvalidPrice' },
@@ -683,14 +704,14 @@ export const collateralVaultAbi = [
 ] as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x8E66255C021B964ca51B47c97d6761F3d01adB63)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x4eF5d520A851f18f63dE3fe051592D981ED03F87)
  */
 export const collateralVaultAddress = {
-  42161: '0x8E66255C021B964ca51B47c97d6761F3d01adB63',
+  42161: '0x4eF5d520A851f18f63dE3fe051592D981ED03F87',
 } as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x8E66255C021B964ca51B47c97d6761F3d01adB63)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x4eF5d520A851f18f63dE3fe051592D981ED03F87)
  */
 export const collateralVaultConfig = {
   address: collateralVaultAddress,
@@ -702,7 +723,7 @@ export const collateralVaultConfig = {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x0185ee69f829C46F358b20eAb2aa5cf4c0eDFdAE)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA07E235ed334e7ac3B1B1950496A6A45b68f780f)
  */
 export const vaultUsdAbi = [
   { type: 'constructor', inputs: [], stateMutability: 'nonpayable' },
@@ -891,14 +912,14 @@ export const vaultUsdAbi = [
 ] as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x0185ee69f829C46F358b20eAb2aa5cf4c0eDFdAE)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA07E235ed334e7ac3B1B1950496A6A45b68f780f)
  */
 export const vaultUsdAddress = {
-  42161: '0x0185ee69f829C46F358b20eAb2aa5cf4c0eDFdAE',
+  42161: '0xA07E235ed334e7ac3B1B1950496A6A45b68f780f',
 } as const
 
 /**
- * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0x0185ee69f829C46F358b20eAb2aa5cf4c0eDFdAE)
+ * [__View Contract on Arbitrum One Arbiscan__](https://arbiscan.io/address/0xA07E235ed334e7ac3B1B1950496A6A45b68f780f)
  */
 export const vaultUsdConfig = {
   address: vaultUsdAddress,

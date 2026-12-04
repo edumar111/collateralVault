@@ -7,7 +7,7 @@ import { VAULT, vaultAbi } from "@/config/contracts";
 import type { Position } from "@/hooks/usePosition";
 import type { Protocol } from "@/hooks/useProtocol";
 import { formatHealthFactor, formatToken, healthColor, parseAmount, toInputValue } from "@/lib/format";
-import { healthFactor, MAX_UINT256, maxDebt, requiredCollateral } from "@/lib/math";
+import { ethForVusd, healthFactor, MAX_UINT256, maxDebt, pendingInterest, requiredCollateral } from "@/lib/math";
 import { AmountInput, Preview } from "./AmountInput";
 import { Card } from "./Card";
 import { TxButton } from "./TxButton";
@@ -221,20 +221,35 @@ function RepayForm({ account, pos, p }: Props) {
   const amount = all ? debt : parseAmount(input);
   const remaining = amount !== undefined && amount <= debt ? debt - amount : undefined;
 
+  // "Repay all" when short of vUSD: the treasury covers the rest for collateral (vault v2).
+  const shortfall = all && debt > balance ? debt - balance : 0n;
+  const needsTreasury = shortfall > tolerance;
+  const pending =
+    p.totalDebt !== undefined && p.totalNormalizedDebt !== undefined && p.rateIndex !== undefined
+      ? pendingInterest(p.totalDebt, p.totalNormalizedDebt, p.rateIndex)
+      : 0n;
+  const available = (p.treasuryVusd ?? 0n) + pending;
+  const covered = needsTreasury ? (shortfall < available ? shortfall : available) : 0n;
+  const ethCost = needsTreasury && p.price !== undefined ? ethForVusd(covered, p.price) : undefined;
+
   const blocker =
     debt === 0n
       ? "You have no debt to repay."
       : amount === undefined || amount === 0n
         ? "Enter the amount of vUSD to repay."
-        : all && balance + tolerance < debt
-          ? `You need ${formatToken(debt - balance, 4)} more vUSD to repay everything (interest keeps accruing).`
-          : !all && amount > debt
-            ? "That is more than you owe. Use “Repay all” to close the position."
-            : !all && amount > balance
-              ? "Not enough vUSD in your wallet."
-              : !all && remaining !== undefined && remaining > tolerance && p.minDebt !== undefined && remaining < p.minDebt
-                ? `Leave either 0 or at least ${formatToken(p.minDebt, 0)} vUSD of debt. Use “Repay all” to close.`
-                : undefined;
+        : needsTreasury && shortfall - covered > tolerance
+          ? `The treasury cannot cover the ${formatToken(shortfall - covered, 4)} vUSD you are missing. Buy it on a market, then repay.`
+          : needsTreasury && p.price === undefined
+            ? "The price is unavailable, so the treasury cannot cover your interest right now. Try again later or repay with your own vUSD."
+            : needsTreasury && ethCost !== undefined && pos.collateral !== undefined && ethCost > pos.collateral
+              ? "Your collateral is not enough to pay the treasury for the missing vUSD."
+              : !all && amount > debt
+                ? "That is more than you owe. Use “Repay all” to close the position."
+                : !all && amount > balance
+                  ? "Not enough vUSD in your wallet."
+                  : !all && remaining !== undefined && remaining > tolerance && p.minDebt !== undefined && remaining < p.minDebt
+                    ? `Leave either 0 or at least ${formatToken(p.minDebt, 0)} vUSD of debt. Use “Repay all” to close.`
+                    : undefined;
   const sim = useSimulateContract({
     address: VAULT,
     abi: vaultAbi,
@@ -244,6 +259,23 @@ function RepayForm({ account, pos, p }: Props) {
     query: { enabled: !blocker },
   });
   const write = useWriteContract();
+  const collateralAfter = pos.collateral !== undefined && ethCost !== undefined ? pos.collateral - ethCost : pos.collateral;
+
+  const rows: [string, React.ReactNode][] = [
+    ["Debt now", `${formatToken(debt, 4)} vUSD`],
+    ["Your vUSD", `${formatToken(balance, 4)} vUSD`],
+  ];
+  if (needsTreasury) {
+    rows.push(["Interest covered by treasury", `${formatToken(covered, 6)} vUSD`]);
+    rows.push(["Paid from your collateral", `${formatToken(ethCost, 8)} ETH`]);
+  }
+  rows.push(["Debt after", all ? "0 vUSD" : `${formatToken(remaining, 4)} vUSD`]);
+  rows.push([
+    "Health factor",
+    <>
+      <Hf value={hfAfter(p, pos.collateral, debt)} /> → <Hf value={hfAfter(p, collateralAfter, all ? 0n : remaining)} />
+    </>,
+  ]);
 
   return (
     <div className="space-y-3">
@@ -257,16 +289,11 @@ function RepayForm({ account, pos, p }: Props) {
         max={() => setAll(true)}
         maxLabel="Repay all"
       />
-      <Preview
-        rows={[
-          ["Debt now", `${formatToken(debt, 4)} vUSD`],
-          ["Your vUSD", `${formatToken(balance, 4)} vUSD`],
-          ["Debt after", all ? "0 vUSD" : `${formatToken(remaining, 4)} vUSD`],
-          ["Health factor", <><Hf value={hfAfter(p, pos.collateral, debt)} /> → <Hf value={hfAfter(p, pos.collateral, all ? 0n : remaining)} /></>],
-        ]}
-      />
+      <Preview rows={rows} />
       <p className="text-xs text-zinc-500">
-        No approval needed: the vault burns your vUSD directly. Repaying works even when the vault is paused or the oracle is down.
+        No approval needed: the vault burns your vUSD directly. Interest is minted to the protocol treasury, so you
+        usually hold less vUSD than you owe: with “Repay all”, the treasury covers the difference and is paid the same
+        value in ETH from your collateral, at the Chainlink price.
       </p>
       <TxButton
         label={all ? "Repay all" : "Repay"}

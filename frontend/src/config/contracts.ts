@@ -15,6 +15,8 @@ export const VAULT: Address = collateralVaultAddress[arbitrum.id];
 export const VUSD: Address = vaultUsdAddress[arbitrum.id];
 export const ORACLE: Address = chainlinkOracleAddress[arbitrum.id];
 export const OWNER_SAFE = deployment.owner as Address;
+/** Receives interest; covers a closing borrower's missing vUSD in exchange for collateral. */
+export const TREASURY = deployment.treasury as Address;
 
 /** Arbitrum (L2) block of the deployment: where to start reading the vault's events. */
 export const DEPLOY_BLOCK = BigInt(deployment.l2BlockNumber);

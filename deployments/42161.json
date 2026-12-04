@@ -1,12 +1,12 @@
 {
   "chainId": 42161,
-  "chainlinkOracle": "0xA68F2B63B01405ac57dE43f8d03d1A59c412ffe3",
-  "collateralVault": "0x8E66255C021B964ca51B47c97d6761F3d01adB63",
+  "chainlinkOracle": "0x90800ebC3A4af1E36D40c959306c78B5ce1d4039",
+  "collateralVault": "0x4eF5d520A851f18f63dE3fe051592D981ED03F87",
   "debtCeiling": "1000000000000000000000",
   "guardian": "0x5A685864f789f24d81a8a98D3629B1FaeD820cdB",
-  "l1BlockNumber": 26559208,
-  "l2BlockNumber": 530216685,
+  "l1BlockNumber": 26559764,
+  "l2BlockNumber": 530243210,
   "owner": "0x14aAD59c9451e179fbe1c9537655E6157424b051",
   "treasury": "0x14aAD59c9451e179fbe1c9537655E6157424b051",
-  "vaultUSD": "0x0185ee69f829C46F358b20eAb2aa5cf4c0eDFdAE"
+  "vaultUSD": "0xA07E235ed334e7ac3B1B1950496A6A45b68f780f"
 }

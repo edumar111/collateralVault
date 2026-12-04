@@ -26,6 +26,17 @@ export function requiredCollateral(debt: bigint, price: bigint, ltvBps: bigint) 
   return (numerator + denominator - 1n) / denominator;
 }
 
+/** ETH (wei) the treasury is paid for covering `vusd`, rounded up (as the vault does). */
+export const ethForVusd = (vusd: bigint, price: bigint) => (vusd * WAD + price - 1n) / price;
+
+const RAY = 10n ** 27n;
+
+/** Interest accrued since the last accrual: minted to the treasury at the start of the next repay. */
+export function pendingInterest(totalDebt: bigint, totalNormalizedDebt: bigint, rateIndex: bigint) {
+  const accrued = (totalNormalizedDebt * rateIndex + RAY - 1n) / RAY;
+  return totalDebt > accrued ? totalDebt - accrued : 0n;
+}
+
 /** Max vUSD a liquidator can cover in one call (close factor, or all of a small debt). */
 export function maxCover(debt: bigint, minDebt: bigint, closeFactorBps: bigint) {
   return debt < 2n * minDebt ? debt : (debt * closeFactorBps) / BPS;
