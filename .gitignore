@@ -23,3 +23,6 @@ docs/
 CLAUDE.md
 CLAUDE.local.md
 .claude/
+
+# AI planning docs (local only)
+plans/
