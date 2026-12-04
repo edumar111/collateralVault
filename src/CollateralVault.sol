@@ -6,6 +6,7 @@ import {Ownable2Step} from "@openzeppelin/contracts/access/Ownable2Step.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {IPriceOracle} from "./IPriceOracle.sol";
 import {VaultUSD} from "./VaultUSD.sol";
 
@@ -55,19 +56,26 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     /// @notice Receives the vUSD minted as interest.
     address public immutable treasury;
 
+    // Storage is packed so values read together share a slot (one cold SLOAD instead of
+    // several). Every narrowing write goes through SafeCast, so nothing truncates silently.
+
+    // --- Slot: interest state, read together on every debt operation ---
+    /// @notice Grows with interest: debt = normalizedDebt * rateIndex / RAY. Starts at 1.0 (RAY).
+    /// @dev uint128 holds up to ~3.4e38, i.e. ~3.4e11x growth: ~150 years at the 20% max fee.
+    uint128 public rateIndex;
+    /// @notice Timestamp of the last rateIndex update.
+    uint64 public lastAccrual;
+    /// @notice Annual interest rate charged on debt, in basis points (<= MAX_STABILITY_FEE_BPS).
+    uint16 public stabilityFeeBps;
+
+    // --- Slot: debt totals, read together on every borrow ---
     /// @notice Max total vUSD debt (including accrued interest) that can be outstanding.
-    uint256 public debtCeiling;
+    uint128 public debtCeiling;
+    /// @notice Sum of all users' normalized debt (bounded by the debt ceiling, far below 2^128).
+    uint128 public totalNormalizedDebt;
+
     /// @notice Can pause (not unpause) in an emergency, faster than the multisig owner.
     address public guardian;
-    /// @notice Annual interest rate charged on debt, in basis points.
-    uint256 public stabilityFeeBps;
-
-    /// @notice Grows with interest: debt = normalizedDebt * rateIndex / RAY. Starts at 1.0 (RAY).
-    uint256 public rateIndex;
-    /// @notice Timestamp of the last rateIndex update.
-    uint256 public lastAccrual;
-    /// @notice Sum of all users' normalized debt.
-    uint256 public totalNormalizedDebt;
 
     mapping(address => uint256) public collateralOf; // ETH deposited by each user (wei)
     mapping(address => uint256) public normalizedDebtOf; // debt divided by rateIndex at borrow time
@@ -114,8 +122,8 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         oracle = IPriceOracle(oracleAddress);
         treasury = treasuryAddress;
         stablecoin = new VaultUSD();
-        rateIndex = RAY;
-        lastAccrual = block.timestamp;
+        rateIndex = SafeCast.toUint128(RAY);
+        lastAccrual = SafeCast.toUint64(block.timestamp);
         _setDebtCeiling(initialDebtCeiling);
         _setStabilityFee(initialStabilityFeeBps);
     }
@@ -165,7 +173,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         if (newDebt > _maxBorrow(collateralOf[msg.sender], getEthPrice())) revert BorrowLimitExceeded();
 
         normalizedDebtOf[msg.sender] = newNormalized;
-        totalNormalizedDebt += normalized;
+        totalNormalizedDebt = SafeCast.toUint128(totalNormalizedDebt + normalized);
         emit Borrowed(msg.sender, amount);
         _mintInterest(interest);
         stablecoin.mint(msg.sender, amount);
@@ -346,11 +354,11 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         // slither-disable-end incorrect-equality
 
         index = _currentIndex();
-        rateIndex = index;
-        lastAccrual = block.timestamp;
+        rateIndex = SafeCast.toUint128(index);
+        lastAccrual = SafeCast.toUint64(block.timestamp);
 
         // Rounded down while debts round up, so vUSD supply never exceeds total debt.
-        interest = totalNormalizedDebt.mulDiv(index - oldIndex, RAY);
+        interest = uint256(totalNormalizedDebt).mulDiv(index - oldIndex, RAY);
         emit InterestAccrued(index, interest);
     }
 
@@ -367,7 +375,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         if (elapsed == 0 || stabilityFeeBps == 0) return rateIndex;
         // slither-disable-end incorrect-equality
         uint256 growth = RAY + RAY.mulDiv(stabilityFeeBps * elapsed, BPS * SECONDS_PER_YEAR);
-        return rateIndex.mulDiv(growth, RAY);
+        return uint256(rateIndex).mulDiv(growth, RAY);
     }
 
     function _toDebt(uint256 normalized, uint256 index) private pure returns (uint256) {
@@ -386,7 +394,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
         if (remainingDebt != 0 && remainingDebt < MIN_DEBT) revert DebtBelowMinimum();
 
         normalizedDebtOf[user] = remainingNormalized;
-        totalNormalizedDebt -= reduction;
+        totalNormalizedDebt -= SafeCast.toUint128(reduction);
     }
 
     function _collateralValue(uint256 collateral, uint256 price) private pure returns (uint256) {
@@ -406,7 +414,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     function _setDebtCeiling(uint256 newCeiling) private {
         if (newCeiling > MAX_DEBT_CEILING) revert InvalidDebtCeiling();
         uint256 oldCeiling = debtCeiling;
-        debtCeiling = newCeiling;
+        debtCeiling = SafeCast.toUint128(newCeiling);
         // Only flagged because the constructor deploys VaultUSD first; that call cannot reenter.
         // forge-lint: disable-next-line(reentrancy-events)
         emit DebtCeilingUpdated(oldCeiling, newCeiling);
@@ -416,7 +424,7 @@ contract CollateralVault is Ownable2Step, Pausable, ReentrancyGuardTransient {
     function _setStabilityFee(uint256 newFeeBps) private {
         if (newFeeBps > MAX_STABILITY_FEE_BPS) revert InvalidStabilityFee();
         uint256 oldFeeBps = stabilityFeeBps;
-        stabilityFeeBps = newFeeBps;
+        stabilityFeeBps = SafeCast.toUint16(newFeeBps);
         // Only flagged because the constructor deploys VaultUSD first; that call cannot reenter.
         // forge-lint: disable-next-line(reentrancy-events)
         emit StabilityFeeUpdated(oldFeeBps, newFeeBps);
