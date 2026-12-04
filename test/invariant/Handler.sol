@@ -18,6 +18,8 @@ contract Handler is Test {
     // Ghost state
     uint256 public ghostRoundingOps; // operations that can each add 1 wei of rounding gap
     uint256 public ghostForgiven; // debt forgiven by ROUNDING_TOLERANCE when closing positions
+    uint256 public ghostEthToTreasury; // collateral paid to the treasury for covering shortfalls
+    bool public ghostTreasuryUnderpaid; // a shortfall was covered for less ETH than its value
     uint256 public ghostLastRateIndex;
     bool public ghostRateIndexDecreased;
     bool public ghostUserLeftUnhealthy; // a borrow/withdraw left its own caller with HF < 1
@@ -101,10 +103,11 @@ contract Handler is Test {
 
         uint256 debt = vault.debtOf(actor);
         uint256 balance = vusd.balanceOf(actor);
-        if (debt == 0 || balance == 0) return;
+        if (debt == 0) return;
 
         uint256 minDebt = vault.MIN_DEBT();
-        bool full = balance + vault.ROUNDING_TOLERANCE() >= debt && amount % 3 == 0;
+        bool full = amount % 3 == 0 && _canCloseFully(actor, debt, balance);
+        if (!full && balance == 0) return;
         if (full) {
             amount = type(uint256).max; // repay everything a third of the time it is possible
         } else {
@@ -113,9 +116,18 @@ contract Handler is Test {
             amount = bound(amount, 1, maxPartial);
         }
 
+        address treasury = vault.treasury();
+        uint256 treasuryVusd = vusd.balanceOf(treasury);
+        uint256 treasuryEth = vault.collateralOf(treasury);
         vm.prank(actor);
         vault.repay(amount);
-        _trackForgiven(debt, balance - vusd.balanceOf(actor), vault.debtOf(actor));
+
+        // Paid by the actor plus covered by the treasury (accrue ran above, so no mint inside).
+        uint256 fromTreasury = treasuryVusd - vusd.balanceOf(treasury);
+        uint256 ethPaid = vault.collateralOf(treasury) - treasuryEth;
+        ghostEthToTreasury += ethPaid;
+        if (ethPaid * oracle.price() / 1e18 + 1 < fromTreasury) ghostTreasuryUnderpaid = true;
+        _trackForgiven(debt, balance - vusd.balanceOf(actor) + fromTreasury, vault.debtOf(actor));
         ghostRoundingOps++;
         callCount[keccak256(full ? bytes("repay:full") : bytes("repay"))]++;
     }
@@ -194,6 +206,20 @@ contract Handler is Test {
         uint256 index = vault.rateIndex();
         if (index < ghostLastRateIndex) ghostRateIndexDecreased = true;
         ghostLastRateIndex = index;
+    }
+
+    /// @dev Mirrors repay(type(uint256).max): own vUSD first, then the treasury's vUSD paid
+    /// for with collateral at the oracle price, with up to ROUNDING_TOLERANCE forgiven.
+    function _canCloseFully(address actor, uint256 debt, uint256 balance) internal view returns (bool) {
+        uint256 tolerance = vault.ROUNDING_TOLERANCE();
+        if (balance + tolerance >= debt) return true;
+        uint256 shortfall = debt - balance;
+        uint256 available = vusd.balanceOf(vault.treasury());
+        uint256 covered = shortfall < available ? shortfall : available;
+        if (shortfall - covered > tolerance) return false;
+        uint256 price = oracle.price();
+        uint256 ethCost = (covered * 1e18 + price - 1) / price;
+        return ethCost <= vault.collateralOf(actor);
     }
 
     /// @dev Debt that disappeared beyond what was paid is forgiven dust.

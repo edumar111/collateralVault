@@ -40,11 +40,21 @@ contract CollateralVaultInvariantTest is Test {
 
     /// @notice The vault holds exactly the ETH users deposited and have not withdrawn or lost.
     function invariant_EthBalanceMatchesCollateral() public view {
-        uint256 sum;
+        uint256 sum = vault.collateralOf(vault.treasury()); // ETH received for covering shortfalls
         for (uint256 i = 0; i < handler.actorCount(); i++) {
             sum += vault.collateralOf(handler.actors(i));
         }
         assertEq(address(vault).balance, sum);
+    }
+
+    /// @notice The treasury's ETH is exactly what it was paid for covering shortfalls.
+    function invariant_TreasuryEthMatchesPayments() public view {
+        assertEq(vault.collateralOf(vault.treasury()), handler.ghostEthToTreasury());
+    }
+
+    /// @notice Covering a shortfall never pays the treasury less ETH than the vUSD it gives up.
+    function invariant_TreasuryNeverUnderpaid() public view {
+        assertFalse(handler.ghostTreasuryUnderpaid());
     }
 
     /// @notice Every vUSD in circulation is backed by debt, including interest not yet minted,

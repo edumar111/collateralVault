@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {Test} from "forge-std/Test.sol";
+import {Test, Vm} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
@@ -817,16 +817,16 @@ contract CollateralVaultTest is Test {
         assertEq(vault.collateralOf(alice), 0);
     }
 
-    function test_RoundingTolerance_RepayMaxStillNeedsTheFunds() public {
-        uint256 debt = _aliceHoldsAllVusdButOneWeiShort();
+    /// @dev Beyond the rounding tolerance the treasury must cover the shortfall; here it has
+    /// already handed all its vUSD to Alice, so there is nothing left to cover it with.
+    function test_RoundingTolerance_RevertsWhenTreasuryCannotCover() public {
+        _aliceHoldsAllVusdButOneWeiShort();
         uint256 shortfall = vault.ROUNDING_TOLERANCE() + 1;
         vm.prank(alice);
         vusd.transfer(bob, shortfall - 1); // now short by more than the tolerance
 
         vm.prank(alice);
-        vm.expectRevert(
-            abi.encodeWithSelector(IERC20Errors.ERC20InsufficientBalance.selector, alice, debt - shortfall, debt)
-        );
+        vm.expectRevert(CollateralVault.InsufficientTreasuryVusd.selector);
         vault.repay(type(uint256).max);
     }
 
@@ -855,6 +855,250 @@ contract CollateralVaultTest is Test {
         vm.prank(bob);
         vault.liquidate(alice, 15e18 - 500); // leaves 500 wei: forgiven
         assertEq(vault.debtOf(alice), 0);
+    }
+
+    // ---------- v2: shortfall covered by the treasury for collateral ----------
+
+    event ShortfallCoveredByTreasury(address indexed user, uint256 vusdFromTreasury, uint256 ethToTreasury);
+
+    /// @dev The scenario that broke v1: the sole borrower holds every vUSD in existence, but
+    /// repays in a later block, so interest accrued in between is owed and not yet minted.
+    function test_V2_SoleBorrowerClosesAcrossBlocks() public {
+        _open(alice, 0.02 ether, 10e18);
+        vm.warp(block.timestamp + 1 hours);
+        vault.accrue();
+        uint256 interest = vusd.balanceOf(treasury);
+        vm.prank(treasury);
+        vusd.transfer(alice, interest); // Alice holds all vUSD that exists
+
+        vm.warp(block.timestamp + 3); // ~12 Arbitrum blocks later
+        assertGt(vault.debtOf(alice), vusd.balanceOf(alice) + vault.ROUNDING_TOLERANCE()); // v1 would revert
+
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vault.totalNormalizedDebt(), 0);
+        uint256 paidEth = vault.collateralOf(treasury);
+        assertGt(paidEth, 0);
+        assertEq(vault.collateralOf(alice), 0.02 ether - paidEth);
+        assertLe(vusd.totalSupply(), vault.ROUNDING_TOLERANCE());
+
+        uint256 rest = vault.collateralOf(alice); // read before the prank
+        vm.prank(alice);
+        vault.withdraw(rest); // everything else comes back
+        assertEq(vault.collateralOf(alice), 0);
+    }
+
+    /// @dev The usual case: the borrower kept only the principal; interest comes from the treasury.
+    function test_V2_RepayAllCoversInterestWithCollateral() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days); // interest: 1000 * 2% * 30/365
+        uint256 shortfall = vault.debtOf(alice) - vusd.balanceOf(alice);
+
+        vm.recordLogs();
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        (uint256 fromTreasury, uint256 ethPaid) = _shortfallEvent(alice);
+
+        // Debt rounds up and minted interest rounds down: the treasury covers all but <= 1,000 wei.
+        assertLe(fromTreasury, shortfall);
+        assertLe(shortfall - fromTreasury, vault.ROUNDING_TOLERANCE());
+        assertEq(ethPaid, (fromTreasury * 1e18 + ETH_PRICE - 1) / ETH_PRICE); // rounded up
+        assertGe(ethPaid * ETH_PRICE / 1e18, fromTreasury); // treasury never underpaid
+
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vusd.balanceOf(alice), 0);
+        assertEq(vusd.balanceOf(treasury), 0); // its interest was used and paid for in ETH
+        assertEq(vault.collateralOf(treasury), ethPaid);
+        assertEq(vault.collateralOf(alice), 2 ether - ethPaid);
+        assertEq(vusd.totalSupply(), 0);
+    }
+
+    bytes32 internal constant SHORTFALL_SIG = keccak256("ShortfallCoveredByTreasury(address,uint256,uint256)");
+    bytes32 internal constant TRANSFER_SIG = keccak256("Transfer(address,address,uint256)");
+
+    /// @dev Decodes the ShortfallCoveredByTreasury event and checks it names `user`.
+    function _shortfallEvent(address user) internal returns (uint256 fromTreasury, uint256 ethPaid) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(vault) && logs[i].topics[0] == SHORTFALL_SIG) {
+                assertEq(logs[i].topics[1], bytes32(uint256(uint160(user))));
+                return abi.decode(logs[i].data, (uint256, uint256));
+            }
+        }
+        revert("ShortfallCoveredByTreasury not emitted");
+    }
+
+    /// @dev No ShortfallCoveredByTreasury event and no zero-value vUSD transfers (empty burns).
+    function _assertNoShortfallEventOrEmptyBurns(Vm.Log[] memory logs) internal view {
+        for (uint256 i = 0; i < logs.length; i++) {
+            assertTrue(logs[i].topics[0] != SHORTFALL_SIG, "unexpected ShortfallCoveredByTreasury");
+            if (logs[i].emitter == address(vusd) && logs[i].topics[0] == TRANSFER_SIG) {
+                assertGt(abi.decode(logs[i].data, (uint256)), 0, "zero-value vUSD transfer");
+            }
+        }
+    }
+
+    /// @dev Alice owes exactly 10 vUSD and holds none; Bob funds the treasury with `treasuryVusd`.
+    /// Everything happens in one block, so no interest is pending.
+    function _aliceOwesTenHoldsNone(uint256 aliceEth, uint256 treasuryVusd) internal {
+        _open(alice, aliceEth, 10e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.prank(alice);
+        vusd.transfer(bob, 10e18);
+        vm.prank(bob);
+        vusd.transfer(treasury, treasuryVusd);
+    }
+
+    function test_V2_Boundary_CanSpendExactlyAllCollateral() public {
+        _aliceOwesTenHoldsNone(0.02 ether, 10e18);
+        oracle.setPrice(500e18); // 10 vUSD now costs exactly 0.02 ETH
+
+        vm.recordLogs();
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        _assertNoZeroValueTransfers(vm.getRecordedLogs());
+
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vault.collateralOf(alice), 0);
+        assertEq(vault.collateralOf(treasury), 0.02 ether);
+    }
+
+    function test_V2_Boundary_TreasuryShortByExactlyTheTolerance() public {
+        uint256 tolerance = vault.ROUNDING_TOLERANCE();
+        _aliceOwesTenHoldsNone(1 ether, 10e18 - tolerance);
+        vm.prank(alice);
+        vault.repay(type(uint256).max); // the last 1,000 wei are forgiven
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vusd.balanceOf(treasury), 0);
+    }
+
+    function test_V2_Boundary_TreasuryShortByOneMoreReverts() public {
+        _aliceOwesTenHoldsNone(1 ether, 10e18 - vault.ROUNDING_TOLERANCE() - 1);
+        vm.prank(alice);
+        vm.expectRevert(CollateralVault.InsufficientTreasuryVusd.selector);
+        vault.repay(type(uint256).max);
+    }
+
+    /// @dev Short by exactly the tolerance: forgiven, without touching the treasury or collateral.
+    function test_V2_Boundary_OwnShortfallAtToleranceIsForgiven() public {
+        _open(alice, 1 ether, 10e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.prank(bob);
+        vusd.transfer(treasury, 5e18); // the treasury could cover, but must not be used
+        uint256 tolerance = vault.ROUNDING_TOLERANCE(); // read before the prank
+        vm.prank(alice);
+        vusd.transfer(bob, tolerance);
+
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        assertEq(vault.debtOf(alice), 0);
+        assertEq(vault.collateralOf(alice), 1 ether);
+        assertEq(vault.collateralOf(treasury), 0);
+        assertEq(vusd.balanceOf(treasury), 5e18);
+    }
+
+    function _assertNoZeroValueTransfers(Vm.Log[] memory logs) internal view {
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].emitter == address(vusd) && logs[i].topics[0] == TRANSFER_SIG) {
+                assertGt(abi.decode(logs[i].data, (uint256)), 0, "zero-value vUSD transfer");
+            }
+        }
+    }
+
+    function test_V2_TreasuryCanWithdrawItsEth() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+
+        uint256 owed = vault.collateralOf(treasury);
+        vm.prank(treasury);
+        vault.withdraw(owed);
+        assertEq(treasury.balance, owed);
+        assertEq(address(vault).balance, vault.collateralOf(alice));
+    }
+
+    function test_V2_UsesOwnVusdFirst() public {
+        _open(alice, 2 ether, 1000e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(bob);
+        vusd.transfer(alice, 50e18); // Alice now holds more than she owes
+
+        vm.recordLogs();
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        _assertNoShortfallEventOrEmptyBurns(vm.getRecordedLogs());
+        assertEq(vault.collateralOf(alice), 2 ether); // no collateral used
+        assertEq(vault.collateralOf(treasury), 0);
+        assertEq(vault.debtOf(alice), 0);
+    }
+
+    function test_V2_ShortfallNeedsTheOracle() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        oracle.setDown(true);
+        vm.prank(alice);
+        vm.expectRevert(MockPriceOracle.OracleDown.selector);
+        vault.repay(type(uint256).max);
+    }
+
+    function test_V2_FullRepayWithOwnFundsDoesNotNeedTheOracle() public {
+        _open(alice, 2 ether, 1000e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        vm.prank(bob);
+        vusd.transfer(alice, 50e18);
+        oracle.setDown(true);
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        assertEq(vault.debtOf(alice), 0);
+    }
+
+    function test_V2_WorksWhilePaused() public {
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + 30 days);
+        vault.pause();
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+        assertEq(vault.debtOf(alice), 0);
+    }
+
+    function test_V2_RevertsWhenCollateralCannotPay() public {
+        _open(alice, 0.02 ether, 10e18);
+        _open(bob, 10 ether, 1000e18);
+        vm.prank(alice);
+        vusd.transfer(bob, 10e18); // Alice holds no vUSD: the whole debt is the shortfall
+        vm.prank(bob);
+        vusd.transfer(treasury, 20e18); // the treasury could cover it
+        oracle.setPrice(400e18); // but 0.02 ETH is now worth only $8 < 10 vUSD
+
+        vm.prank(alice);
+        vm.expectRevert(CollateralVault.InsufficientCollateral.selector);
+        vault.repay(type(uint256).max);
+    }
+
+    /// @dev Whatever the elapsed time, a borrower who kept the principal can always close,
+    /// the treasury is paid at least the value it covers, and no ETH is created or lost.
+    function testFuzz_V2_RepayAllAlwaysCloses(uint256 elapsed, uint256 price) public {
+        elapsed = bound(elapsed, 1, 5 * 365 days);
+        price = bound(price, 1000e18, 10_000e18);
+        _open(alice, 2 ether, 1000e18);
+        vm.warp(block.timestamp + elapsed);
+        oracle.setPrice(price);
+
+        uint256 shortfall = vault.debtOf(alice) - vusd.balanceOf(alice);
+        vm.prank(alice);
+        vault.repay(type(uint256).max);
+
+        assertEq(vault.debtOf(alice), 0);
+        uint256 paidEth = vault.collateralOf(treasury);
+        assertGe(paidEth * price / 1e18 + 1, shortfall); // treasury not underpaid (1 wei of rounding)
+        assertEq(vault.collateralOf(alice) + paidEth, 2 ether);
+        assertEq(address(vault).balance, 2 ether);
+        assertLe(vusd.totalSupply(), vault.ROUNDING_TOLERANCE());
     }
 
     // ---------- gaps found by mutation testing ----------
