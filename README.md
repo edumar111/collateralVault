@@ -24,6 +24,15 @@ All contracts are verified on Arbiscan. Deployment records: [`deployments/42161.
 
 **Why v2:** v1 had a flaw found after deployment: the protocol's last borrower could never fully repay (see [Closing a position](#closing-a-position)). v2 fixes it; v1 is paused and held no funds.
 
+### Ecosystem
+| Project | Role | Address |
+|---|---|---|
+| **CollateralVault** (this repo) | Borrow vUSD against ETH | `0x4eF5…3F87` |
+| [vUSD Staking Vault](https://github.com/edumar111/vusd-staking-vault) | Stake vUSD as svUSD (ERC-4626) and earn most of the interest borrowers pay, streamed over 7 days | [`0x8b8B…9564`](https://arbiscan.io/address/0x8b8BbFCFFe92140A63F10dC09B28fc516e179564#code) |
+| [vUSD PSM Swap](https://github.com/edumar111/vusd-psm-swap) | Swap vUSD ↔ USDC at exactly 1:1 from treasury reserves, with a daily net limit | [`0xF217…D0DC`](https://arbiscan.io/address/0xF217783704cB00D3689Ea815a5923c72dd9Dd0DC#code) |
+
+Borrowers turn vUSD into USDC through the PSM; savers buy vUSD there and stake it; the interest borrowers pay funds the stakers' yield, with 10% kept by the treasury as a reserve. All three contracts are owned by the same 2-of-3 Safe.
+
 ---
 
 ## How it works
@@ -48,7 +57,7 @@ flowchart LR
 | Liquidation bonus | 5% | Extra collateral a liquidator receives |
 | Close factor | 50% | Max share of a debt liquidated per call (100% for debts under 20 vUSD) |
 | Minimum debt | 10 vUSD | No dust positions |
-| Stability fee | 2% / year | Owner-adjustable, capped at 20% |
+| Stability fee | 3.5% / year | Owner-adjustable, capped at 20% (raised from 2% on 2026-12-05, before any debt existed) |
 | Debt ceiling | 1,000 vUSD | Owner-adjustable, capped at 10M |
 
 ### Interest
@@ -88,7 +97,7 @@ The owner (a 2-of-3 Safe) can only: adjust the debt ceiling and stability fee wi
 ### Known limitations
 - **Bad debt is not socialized:** if collateral falls below debt before liquidation, the remainder stays unbacked. The low debt ceiling bounds it.
 - **No timelock** on parameter changes (capped, and behind a 2-of-3 Safe).
-- **No peg mechanism** beyond overcollateralization (no redemptions or PSM); vUSD has no market.
+- **Peg** relies on overcollateralization, borrower arbitrage and the PSM's reserves; there are no redemptions, so a fully drained PSM leaves only the arbitrage.
 - **Not upgradeable** by design: fixes require a new deployment, as with v2.
 - A sequencer outage freezes liquidations for its duration plus the grace period (Chainlink's recommended design).
 
