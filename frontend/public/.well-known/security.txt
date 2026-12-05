@@ -1,0 +1,6 @@
+# Security contact for the CollateralVault dApp (RFC 9116)
+Contact: https://github.com/edumar111/collateralVault/issues
+Expires: 2027-12-31T23:59:59.000Z
+Preferred-Languages: en, es
+Canonical: https://frontend-xi-three-u5r61pi9s2.vercel.app/.well-known/security.txt
+Policy: https://github.com/edumar111/collateralVault

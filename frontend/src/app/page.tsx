@@ -4,6 +4,8 @@ import { useConnection } from "wagmi";
 import { ActionPanel } from "@/components/ActionPanel";
 import { Card } from "@/components/Card";
 import { ConnectButton } from "@/components/ConnectButton";
+import { VerifyCard } from "@/components/VerifyCard";
+import { REPO_URL } from "@/config/links";
 import { Disclaimer } from "@/components/Disclaimer";
 import { LiquidationsPanel } from "@/components/LiquidationsPanel";
 import { PositionCard } from "@/components/PositionCard";
@@ -26,7 +28,17 @@ export default function Home() {
           <h1 className="text-2xl font-bold text-zinc-50">CollateralVault</h1>
           <p className="text-sm text-zinc-400">Deposit ETH, borrow vUSD. Priced by Chainlink on Arbitrum One.</p>
         </div>
-        <ConnectButton />
+        <div className="flex items-center gap-3">
+          <a
+            href={REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-300 hover:text-zinc-50"
+          >
+            Source on GitHub
+          </a>
+          <ConnectButton />
+        </div>
       </header>
 
       <Disclaimer />
@@ -46,9 +58,13 @@ export default function Home() {
       )}
 
       <LiquidationsPanel p={protocol} account={account} pos={position} />
+      <VerifyCard />
 
       <footer className="pt-4 text-center text-xs text-zinc-600">
-        Unaudited demo · Contracts verified on Arbiscan · Admin is a 2-of-3 Safe
+        Unaudited demo · Contracts verified on Arbiscan · Admin is a 2-of-3 Safe ·{" "}
+        <a href={REPO_URL} target="_blank" rel="noreferrer" className="hover:text-zinc-300">
+          Open source on GitHub
+        </a>
       </footer>
     </main>
   );
