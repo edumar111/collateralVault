@@ -238,7 +238,7 @@ function RepayForm({ account, pos, p }: Props) {
       : amount === undefined || amount === 0n
         ? "Enter the amount of vUSD to repay."
         : needsTreasury && shortfall - covered > tolerance
-          ? `The treasury cannot cover the ${formatToken(shortfall - covered, 4)} vUSD you are missing. Buy it on a market, then repay.`
+          ? `The treasury cannot cover the ${formatToken(shortfall - covered, 4)} vUSD you are missing. Buy it in the Swap panel, then repay.`
           : needsTreasury && p.price === undefined
             ? "The price is unavailable, so the treasury cannot cover your interest right now. Try again later or repay with your own vUSD."
             : needsTreasury && ethCost !== undefined && pos.collateral !== undefined && ethCost > pos.collateral

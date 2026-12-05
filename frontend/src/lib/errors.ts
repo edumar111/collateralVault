@@ -11,7 +11,7 @@ const MESSAGES: Record<string, string> = {
   DebtBelowMinimum: "Debt must be either zero or at least 10 vUSD.",
   RepayExceedsDebt: "That is more than you owe.",
   InsufficientTreasuryVusd:
-    "The treasury does not hold enough vUSD to cover your interest. Buy the missing vUSD on a market, then repay.",
+    "The treasury does not hold enough vUSD to cover your interest. Buy the missing vUSD in the Swap panel, then repay.",
   PositionHealthy: "This position is healthy (health factor ≥ 1) and cannot be liquidated.",
   CloseFactorExceeded: "At most 50% of a position's debt can be liquidated per transaction.",
   EnforcedPause: "The vault is paused: borrowing and withdrawing collateral that backs debt are disabled.",
@@ -19,7 +19,18 @@ const MESSAGES: Record<string, string> = {
   SequencerDown: "The Arbitrum sequencer is down, so prices cannot be trusted right now.",
   GracePeriodNotOver: "The Arbitrum sequencer restarted recently; prices are paused for one hour.",
   SequencerStatusUnknown: "The sequencer status is unknown.",
-  ERC20InsufficientBalance: "Not enough vUSD in your wallet.",
+  ERC20InsufficientBalance: "Not enough tokens in your wallet.",
+  ERC20InsufficientAllowance: "The approval is lower than the amount. Approve the exact amount first.",
+  // PSM
+  InsufficientReserve: "The PSM does not have enough reserves for this swap right now.",
+  DailyLimitExceeded: "The PSM has reached its daily limit for buying vUSD. Try a smaller amount or tomorrow.",
+  DirectionPaused: "This swap direction is paused in the PSM.",
+  SlippageExceeded: "The PSM's fee changed before your swap, so it was stopped. Review the new amount and try again.",
+  // Staking vault
+  ZeroShares: "Amount too small to receive any svUSD.",
+  ERC4626ExceededMaxDeposit: "Deposits are paused or this amount is above the vault's limit.",
+  ERC4626ExceededMaxWithdraw: "That is more than your stake is worth.",
+  ERC4626ExceededMaxRedeem: "That is more svUSD than you hold.",
   ReentrancyGuardReentrantCall: "Reentrant call blocked.",
 };
 

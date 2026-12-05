@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 export function Card({ title, children, right }: { title: string; children: ReactNode; right?: ReactNode }) {
   return (
     <section className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-5">
-      <div className="mb-4 flex items-center justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold text-zinc-100">{title}</h2>
         {right}
       </div>

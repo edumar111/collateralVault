@@ -10,9 +10,13 @@ import { Disclaimer } from "@/components/Disclaimer";
 import { LiquidationsPanel } from "@/components/LiquidationsPanel";
 import { PositionCard } from "@/components/PositionCard";
 import { ProtocolStats } from "@/components/ProtocolStats";
+import { StakeCard } from "@/components/StakeCard";
+import { SwapCard } from "@/components/SwapCard";
 import { CHAIN } from "@/config/contracts";
 import { usePosition } from "@/hooks/usePosition";
 import { useProtocol } from "@/hooks/useProtocol";
+import { usePsm } from "@/hooks/usePsm";
+import { useStaking } from "@/hooks/useStaking";
 
 export default function Home() {
   const { address, chainId, isConnected } = useConnection();
@@ -20,13 +24,17 @@ export default function Home() {
   const account = onChain ? address : undefined;
   const protocol = useProtocol();
   const position = usePosition(account);
+  const psm = usePsm(account);
+  const staking = useStaking(account);
 
   return (
     <main className="mx-auto max-w-5xl space-y-5 px-4 py-8">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-zinc-50">CollateralVault</h1>
-          <p className="text-sm text-zinc-400">Deposit ETH, borrow vUSD. Priced by Chainlink on Arbitrum One.</p>
+          <p className="text-sm text-zinc-400">
+            Deposit ETH, borrow vUSD, swap it 1:1 for USDC and stake it for real yield. On Arbitrum One.
+          </p>
         </div>
         <div className="flex items-center gap-3">
           <a
@@ -56,6 +64,11 @@ export default function Home() {
           </p>
         </Card>
       )}
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <SwapCard account={account} pos={position} psm={psm} />
+        <StakeCard account={account} pos={position} st={staking} />
+      </div>
 
       <LiquidationsPanel p={protocol} account={account} pos={position} />
       <VerifyCard />
