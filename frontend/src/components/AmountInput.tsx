@@ -14,17 +14,17 @@ export function AmountInput({
   maxLabel?: string;
 }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 focus-within:border-emerald-500">
+    <div className="flex items-center gap-2 rounded-lg border border-input bg-card px-3 py-2 transition-shadow focus-within:border-primary focus-within:ring-3 focus-within:ring-ring">
       <input
         inputMode="decimal"
         placeholder="0.0"
         value={value}
         onChange={(e) => onChange(e.target.value.replace(",", "."))}
-        className="w-full bg-transparent text-lg text-zinc-100 outline-none placeholder:text-zinc-600"
+        className="w-full bg-transparent text-lg text-fg tabular-nums outline-none placeholder:text-muted"
       />
-      <span className="text-sm text-zinc-400">{unit}</span>
+      <span className="text-sm text-muted">{unit}</span>
       {max && (
-        <button type="button" onClick={max} className="rounded bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700">
+        <button type="button" onClick={max} className="rounded-md border border-link px-2 py-1 text-xs font-medium text-link hover:bg-ghost">
           {maxLabel}
         </button>
       )}
@@ -34,11 +34,11 @@ export function AmountInput({
 
 export function Preview({ rows }: { rows: [string, React.ReactNode][] }) {
   return (
-    <dl className="space-y-1 rounded-lg bg-zinc-950/60 p-3 text-sm">
+    <dl className="space-y-1 rounded-lg border border-line bg-inset p-3 text-sm">
       {rows.map(([k, v]) => (
         <div key={k} className="flex justify-between gap-4">
-          <dt className="text-zinc-500">{k}</dt>
-          <dd className="text-right text-zinc-200">{v}</dd>
+          <dt className="text-muted">{k}</dt>
+          <dd className="text-right text-fg tabular-nums">{v}</dd>
         </div>
       ))}
     </dl>

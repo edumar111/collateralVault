@@ -17,9 +17,9 @@ export function ProtocolStats({ p }: { p: Protocol }) {
       title="Protocol"
       right={
         p.paused ? (
-          <span className="rounded-full bg-orange-500/20 px-3 py-1 text-xs font-medium text-orange-300">Paused</span>
+          <span className="rounded-full bg-warning-surface px-3 py-1 text-xs font-medium text-warning ring-1 ring-warning-line ring-inset">Paused</span>
         ) : (
-          <span className="rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300">Live</span>
+          <span className="rounded-full bg-success-surface px-3 py-1 text-xs font-medium text-success ring-1 ring-success-line ring-inset">Live</span>
         )
       }
     >
@@ -28,7 +28,7 @@ export function ProtocolStats({ p }: { p: Protocol }) {
           label="ETH price (Chainlink)"
           value={p.price !== undefined ? formatUsd(p.price) : "Unavailable"}
           hint={p.priceError ? describeError(p.priceError) : undefined}
-          valueClass={p.price === undefined && !p.isLoading ? "text-orange-300" : undefined}
+          valueClass={p.price === undefined && !p.isLoading ? "text-alert" : undefined}
         />
         <Stat
           label="Total debt"
@@ -40,7 +40,7 @@ export function ProtocolStats({ p }: { p: Protocol }) {
         <Stat label="Liquidation threshold" value={pct(p.thresholdBps)} hint={`Bonus ${pct(p.bonusBps)}`} />
         <Stat label="Minimum debt" value={`${formatToken(p.minDebt, 0)} vUSD`} />
       </div>
-      <div className="mt-5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-zinc-500">
+      <div className="mt-5 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
         {[
           ["Vault", VAULT],
           ["vUSD", VUSD],
@@ -48,7 +48,7 @@ export function ProtocolStats({ p }: { p: Protocol }) {
           ["Admin (Safe)", p.owner],
         ].map(([label, addr]) =>
           addr ? (
-            <a key={label} className="hover:text-emerald-400" href={arbiscan.address(addr)} target="_blank" rel="noreferrer">
+            <a key={label} className="hover:text-link" href={arbiscan.address(addr)} target="_blank" rel="noreferrer">
               {label}: <span className="font-mono">{shortAddress(addr)}</span>
             </a>
           ) : null,

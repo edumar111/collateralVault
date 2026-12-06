@@ -1,10 +1,195 @@
 @import "tailwindcss";
 
-:root {
-  color-scheme: dark;
+/*
+ * Design tokens (same palette as the exchange-wallets web app).
+ * Colors live only in the token blocks below; components use the Tailwind
+ * utilities generated from @theme (bg-card, text-muted, border-line, ...).
+ * Theme: the system preference, overridden by <html data-theme="light|dark">
+ * (set by ThemeToggle, persisted in localStorage, applied before paint in layout.tsx).
+ */
+
+@theme inline {
+  --font-sans: var(--font-lexend), system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --color-brand-50: #eef1fa;
+  --color-brand-100: #dce1f5;
+  --color-brand-500: #3f56dc;
+  --color-brand-600: #32479c;
+  --color-brand-700: #222e76;
+  --color-brand-800: #1a2358;
+  --color-brand-900: #0f1535;
+  --color-lime: #86c440;
+
+  --color-surface: var(--surface);
+  --color-card: var(--card);
+  --color-card-line: var(--card-border);
+  --color-inset: var(--inset);
+  --color-fg: var(--text);
+  --color-heading: var(--heading);
+  --color-muted: var(--muted);
+  --color-line: var(--border-soft);
+  --color-input: var(--input-border);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-fg: var(--primary-fg);
+  --color-link: var(--link);
+  --color-ring: var(--ring);
+  --color-ghost: var(--ghost-hover);
+  --color-chip: var(--chip);
+  --color-header: var(--header-bg);
+
+  --color-success: var(--success-text);
+  --color-success-surface: var(--success-surface);
+  --color-success-line: var(--success-line);
+  --color-warning: var(--warning-text);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-line: var(--warning-line);
+  --color-alert: var(--alert-text);
+  --color-danger: var(--danger-text);
+  --color-danger-surface: var(--danger-surface);
+  --color-danger-line: var(--danger-line);
+  --color-info: var(--info-text);
+  --color-info-surface: var(--info-surface);
+  --color-info-line: var(--info-line);
+
+  --shadow-card: 0 0 24px 1px rgb(0 0 0 / 0.12);
 }
 
-body {
-  background: #09090b;
-  color: #e4e4e7;
+/* ---------- Light ---------- */
+:root {
+  color-scheme: light;
+  --surface: #edeff2;
+  --card: #ffffff;
+  --card-border: transparent;
+  --inset: #f3f5f8;
+  --text: #2b2a2f;
+  --muted: #5b6270;
+  --heading: #222e76;
+  --border-soft: #e3e6ec;
+  --input-border: #8a909c;
+  --primary: #32479c;
+  --primary-hover: #222e76;
+  --primary-fg: #ffffff;
+  --link: #32479c;
+  --ring: rgb(63 86 220 / 0.45);
+  --ghost-hover: #eef1fa;
+  --chip: #ffffff;
+  --header-bg: #222e76;
+
+  --success-text: #1f7a3a;
+  --success-surface: #e6f7ea;
+  --success-line: #b9e4c5;
+  --warning-text: #8a6d00;
+  --warning-surface: #fff6cc;
+  --warning-line: #f2e08a;
+  --alert-text: #b4530c;
+  --danger-text: #b83232;
+  --danger-surface: #fdeaea;
+  --danger-line: #f2b8b8;
+  --info-text: #32479c;
+  --info-surface: #eef1fa;
+  --info-line: #dce1f5;
+}
+
+/* ---------- Dark (explicit choice) ---------- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #10141b;
+  --card: #1a212c;
+  --card-border: #2e3848;
+  --inset: #131820;
+  --text: #e6eaf0;
+  --muted: #9ba6b6;
+  --heading: #f8fafc;
+  --border-soft: #2a3341;
+  --input-border: #64708a;
+  --primary: #4a63e0;
+  --primary-hover: #3d55cc;
+  --primary-fg: #ffffff;
+  --link: #93a8ff;
+  --ring: rgb(147 168 255 / 0.7);
+  --ghost-hover: rgb(255 255 255 / 0.06);
+  --chip: #2c3646;
+  --header-bg: #1b2647;
+
+  --success-text: #6ee08e;
+  --success-surface: #12301f;
+  --success-line: #22573a;
+  --warning-text: #f2cc4d;
+  --warning-surface: #33290c;
+  --warning-line: #5e4c12;
+  --alert-text: #ffa36b;
+  --danger-text: #ff8f8f;
+  --danger-surface: #3a1a20;
+  --danger-line: #6e2c38;
+  --info-text: #c3cdf7;
+  --info-surface: #1e2a4d;
+  --info-line: #34477f;
+}
+
+/* ---------- Dark (system preference, no explicit choice) ---------- */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --surface: #10141b;
+    --card: #1a212c;
+    --card-border: #2e3848;
+    --inset: #131820;
+    --text: #e6eaf0;
+    --muted: #9ba6b6;
+    --heading: #f8fafc;
+    --border-soft: #2a3341;
+    --input-border: #64708a;
+    --primary: #4a63e0;
+    --primary-hover: #3d55cc;
+    --primary-fg: #ffffff;
+    --link: #93a8ff;
+    --ring: rgb(147 168 255 / 0.7);
+    --ghost-hover: rgb(255 255 255 / 0.06);
+    --chip: #2c3646;
+    --header-bg: #1b2647;
+
+    --success-text: #6ee08e;
+    --success-surface: #12301f;
+    --success-line: #22573a;
+    --warning-text: #f2cc4d;
+    --warning-surface: #33290c;
+    --warning-line: #5e4c12;
+    --alert-text: #ffa36b;
+    --danger-text: #ff8f8f;
+    --danger-surface: #3a1a20;
+    --danger-line: #6e2c38;
+    --info-text: #c3cdf7;
+    --info-surface: #1e2a4d;
+    --info-line: #34477f;
+  }
+}
+
+/* In the base layer so Tailwind utilities (e.g. text-white on the header h1) win. */
+@layer base {
+  body {
+    background: var(--surface);
+    color: var(--text);
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3 {
+    color: var(--heading);
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      transition: none !important;
+    }
+  }
 }

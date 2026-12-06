@@ -16,7 +16,7 @@ export function CopyButton({ value }: { value: string }) {
           // Clipboard unavailable (e.g. insecure context): the address is still visible to copy by hand.
         }
       }}
-      className="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-400 hover:text-zinc-100"
+      className="rounded-md border border-line px-2 py-0.5 text-xs text-muted hover:bg-ghost hover:text-fg"
       aria-label="Copy address"
     >
       {copied ? "Copied" : "Copy"}

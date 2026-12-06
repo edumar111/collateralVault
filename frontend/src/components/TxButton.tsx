@@ -58,16 +58,16 @@ export function TxButton({ label, write, send, blocker, simulating, simulationEr
           write.reset();
           send();
         }}
-        className="w-full rounded-lg bg-emerald-500 px-4 py-2.5 font-medium text-zinc-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+        className="min-h-[46px] w-full rounded-lg bg-primary px-4 py-2.5 font-medium text-primary-fg transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-primary"
       >
         {text}
       </button>
-      {blocker && <p className="text-sm text-zinc-400">{blocker}</p>}
-      {error ? <p className="text-sm text-red-400">{describeError(error)}</p> : null}
+      {blocker && <p className="text-sm text-muted">{blocker}</p>}
+      {error ? <p className="text-sm text-danger">{describeError(error)}</p> : null}
       {write.data && (
-        <p className="text-sm text-zinc-400">
+        <p className="text-sm text-muted">
           {receipt.isSuccess ? (receipt.data.status === "success" ? "✅ Confirmed. " : "❌ Reverted. ") : "Submitted. "}
-          <a className="text-emerald-400 underline" href={arbiscan.tx(write.data)} target="_blank" rel="noreferrer">
+          <a className="text-link underline" href={arbiscan.tx(write.data)} target="_blank" rel="noreferrer">
             View on Arbiscan
           </a>
         </p>

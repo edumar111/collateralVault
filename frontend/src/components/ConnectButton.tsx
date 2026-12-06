@@ -20,12 +20,12 @@ export function ConnectButton() {
           type="button"
           onClick={() => injected && connect.mutate({ connector: injected })}
           disabled={connect.isPending}
-          className="rounded-lg bg-emerald-500 px-4 py-2 font-medium text-zinc-950 hover:bg-emerald-400 disabled:opacity-60"
+          className="rounded-lg bg-white px-4 py-2 font-medium text-brand-700 transition-colors hover:bg-brand-50 disabled:opacity-60"
         >
           {connect.isPending ? "Connecting…" : "Connect wallet"}
         </button>
         {connect.error && (
-          <p className="max-w-xs text-right text-xs text-red-400">
+          <p className="max-w-xs rounded bg-white px-2 py-1 text-right text-xs text-[#b83232]">
             {/provider not found/i.test(connect.error.message)
               ? "No browser wallet found. Install MetaMask or Rabby."
               : describeError(connect.error)}
@@ -40,7 +40,7 @@ export function ConnectButton() {
       <button
         type="button"
         onClick={() => switchChain.mutate({ chainId: CHAIN.id })}
-        className="rounded-lg bg-orange-500 px-4 py-2 font-medium text-zinc-950 hover:bg-orange-400"
+        className="rounded-lg bg-[#ffd300] px-4 py-2 font-medium text-[#101010] hover:brightness-95"
       >
         Switch to {CHAIN.name}
       </button>
@@ -49,13 +49,13 @@ export function ConnectButton() {
 
   return (
     <div className="flex items-center gap-2">
-      <span className="rounded-lg border border-zinc-700 px-3 py-2 font-mono text-sm text-zinc-200">
+      <span className="rounded-lg bg-white/14 px-3 py-2 font-mono text-sm text-white">
         {shortAddress(address)}
       </span>
       <button
         type="button"
         onClick={() => disconnect.mutate()}
-        className="rounded-lg border border-zinc-700 px-3 py-2 text-sm text-zinc-400 hover:text-zinc-100"
+        className="rounded-lg border border-white/60 px-3 py-2 text-sm text-white transition-colors hover:bg-white/12"
       >
         Disconnect
       </button>

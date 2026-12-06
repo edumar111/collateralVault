@@ -47,7 +47,7 @@ export function StakeCard(props: Props) {
   const apy = active && st.apyBps !== undefined ? `${(Number(st.apyBps) / 100).toFixed(2)}%` : "—";
 
   return (
-    <Card title="Stake" right={<span className="text-xs text-zinc-500">vUSD → svUSD · real yield</span>}>
+    <Card title="Stake" right={<span className="text-xs text-muted">vUSD → svUSD · real yield</span>}>
       <div className="mb-4 grid grid-cols-2 gap-4 sm:grid-cols-3">
         <Stat label="Current APY" value={apy} hint={active ? "From the current reward stream" : "No active reward"} />
         <Stat label="Total staked" value={`${formatToken(st.totalAssets, 2)} vUSD`} />
@@ -60,13 +60,13 @@ export function StakeCard(props: Props) {
           </>
         )}
       </div>
-      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-zinc-950 p-1">
+      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg border border-line bg-inset p-1">
         {TABS.map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => setTab(t)}
-            className={`rounded-md py-1.5 text-sm ${tab === t ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
+            className={`rounded-md py-1.5 text-sm transition-colors ${tab === t ? "bg-chip font-medium text-heading shadow-sm" : "text-muted hover:text-fg"}`}
           >
             {t}
           </button>
@@ -77,7 +77,7 @@ export function StakeCard(props: Props) {
       ) : (
         <UnstakeForm {...props} claimable={claimable} input={unstakeInput} setInput={setUnstakeInput} />
       )}
-      <p className="mt-3 text-xs text-zinc-500">
+      <p className="mt-3 text-xs text-muted">
         No lock-up: withdraw any time, even if deposits are paused. Rewards are added by the treasury and released
         linearly, so svUSD keeps growing in value. Yield is not guaranteed.
       </p>
@@ -164,7 +164,7 @@ function StakeForm({ account, pos, st }: Props) {
         />
       )}
       {needsApproval && !blocker && (
-        <p className="text-xs text-zinc-500">Step 1 of 2: allow the staking vault to take exactly this vUSD, then stake.</p>
+        <p className="text-xs text-muted">Step 1 of 2: allow the staking vault to take exactly this vUSD, then stake.</p>
       )}
     </div>
   );
@@ -238,7 +238,7 @@ function UnstakeForm({
             setAll(false);
             setInput(toInputValue(claimable));
           }}
-          className="text-xs text-emerald-400 hover:underline"
+          className="text-xs text-link hover:underline"
         >
           Only my earnings ({formatToken(claimable, 6)} vUSD)
         </button>

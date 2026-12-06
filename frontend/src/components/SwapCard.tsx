@@ -23,21 +23,21 @@ export function SwapCard(props: Props) {
   const [dir, setDir] = useState<Direction>("Buy vUSD");
   const { psm } = props;
   return (
-    <Card title="Swap" right={<span className="text-xs text-zinc-500">vUSD ↔ USDC · 1:1 (PSM)</span>}>
-      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg bg-zinc-950 p-1">
+    <Card title="Swap" right={<span className="text-xs text-muted">vUSD ↔ USDC · 1:1 (PSM)</span>}>
+      <div className="mb-4 grid grid-cols-2 gap-1 rounded-lg border border-line bg-inset p-1">
         {DIRECTIONS.map((d) => (
           <button
             key={d}
             type="button"
             onClick={() => setDir(d)}
-            className={`rounded-md py-1.5 text-sm ${dir === d ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"}`}
+            className={`rounded-md py-1.5 text-sm transition-colors ${dir === d ? "bg-chip font-medium text-heading shadow-sm" : "text-muted hover:text-fg"}`}
           >
             {d}
           </button>
         ))}
       </div>
       {dir === "Buy vUSD" ? <BuyForm {...props} /> : <SellForm {...props} />}
-      <p className="mt-3 text-xs text-zinc-500">
+      <p className="mt-3 text-xs text-muted">
         Reserves: {formatToken(psm.vusdReserve, 2)} vUSD · {usdc(psm.usdcReserve)} USDC. Approvals are for the exact
         amount and only to the PSM.
       </p>
@@ -127,7 +127,7 @@ function BuyForm({ account, psm }: Props) {
         />
       )}
       {needsApproval && !blocker && (
-        <p className="text-xs text-zinc-500">Step 1 of 2: allow the PSM to take exactly this USDC, then swap.</p>
+        <p className="text-xs text-muted">Step 1 of 2: allow the PSM to take exactly this USDC, then swap.</p>
       )}
     </div>
   );
@@ -218,7 +218,7 @@ function SellForm({ account, pos, psm }: Props) {
         />
       )}
       {needsApproval && !blocker && (
-        <p className="text-xs text-zinc-500">Step 1 of 2: allow the PSM to take exactly this vUSD, then swap.</p>
+        <p className="text-xs text-muted">Step 1 of 2: allow the PSM to take exactly this vUSD, then swap.</p>
       )}
     </div>
   );

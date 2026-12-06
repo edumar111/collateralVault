@@ -21,11 +21,11 @@ export function formatHealthFactor(hf: bigint | undefined) {
 
 /** Tailwind text color for a health factor. */
 export function healthColor(hf: bigint | undefined) {
-  if (hf === undefined) return "text-zinc-400";
-  if (hf < 10n ** 18n) return "text-red-400";
-  if (hf < 11n * 10n ** 17n) return "text-orange-400";
-  if (hf < 15n * 10n ** 17n) return "text-yellow-300";
-  return "text-emerald-400";
+  if (hf === undefined) return "text-muted";
+  if (hf < 10n ** 18n) return "text-danger";
+  if (hf < 11n * 10n ** 17n) return "text-alert";
+  if (hf < 15n * 10n ** 17n) return "text-warning";
+  return "text-success";
 }
 
 export const shortAddress = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;

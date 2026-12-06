@@ -19,9 +19,9 @@ export function VerifyCard() {
     <Card title="Verify this app">
       <div className="grid gap-5 lg:grid-cols-2">
         <div>
-          <p className="mb-3 text-sm text-zinc-400">
+          <p className="mb-3 text-sm text-muted">
             Official contracts on Arbitrum One. The source code is verified on Arbiscan and published on{" "}
-            <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-emerald-400 underline">
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-link underline">
               GitHub
             </a>
             .
@@ -29,13 +29,13 @@ export function VerifyCard() {
           <ul className="space-y-2.5">
             {CONTRACTS.map(({ label, address, note }) => (
               <li key={label}>
-                <div className="text-sm text-zinc-300">{label}</div>
+                <div className="text-sm text-fg">{label}</div>
                 <div className="mt-0.5 flex items-center gap-2">
                   <a
                     href={`${arbiscan.address(address)}#code`}
                     target="_blank"
                     rel="noreferrer"
-                    className="min-w-0 break-all font-mono text-xs text-emerald-400 hover:underline"
+                    className="min-w-0 break-all font-mono text-xs text-link hover:underline"
                   >
                     {address}
                   </a>
@@ -43,27 +43,27 @@ export function VerifyCard() {
                     <CopyButton value={address} />
                   </span>
                 </div>
-                <div className="text-xs text-zinc-500">{note}</div>
+                <div className="text-xs text-muted">{note}</div>
               </li>
             ))}
           </ul>
         </div>
-        <div className="text-sm text-zinc-400">
-          <h3 className="mb-2 font-medium text-zinc-200">What you will be asked to sign</h3>
+        <div className="text-sm text-muted">
+          <h3 className="mb-2 font-medium text-fg">What you will be asked to sign</h3>
           <ul className="list-disc space-y-1 pl-5">
             <li>
-              Regular transactions to the contracts above: the vault (<code className="text-zinc-300">deposit</code>,{" "}
-              <code className="text-zinc-300">borrow</code>, <code className="text-zinc-300">repay</code>…), the PSM (
-              <code className="text-zinc-300">buyVusd</code>, <code className="text-zinc-300">sellVusd</code>) and the
-              staking vault (<code className="text-zinc-300">deposit</code>, <code className="text-zinc-300">withdraw</code>,{" "}
-              <code className="text-zinc-300">redeem</code>).
+              Regular transactions to the contracts above: the vault (<code className="text-fg">deposit</code>,{" "}
+              <code className="text-fg">borrow</code>, <code className="text-fg">repay</code>…), the PSM (
+              <code className="text-fg">buyVusd</code>, <code className="text-fg">sellVusd</code>) and the
+              staking vault (<code className="text-fg">deposit</code>, <code className="text-fg">withdraw</code>,{" "}
+              <code className="text-fg">redeem</code>).
             </li>
             <li>
-              Token approvals <strong className="text-zinc-200">only for the exact amount</strong> you are swapping or
+              Token approvals <strong className="text-fg">only for the exact amount</strong> you are swapping or
               staking, and only to the VusdPsm or SavingsVUSD address. Never an unlimited approval.
             </li>
             <li>
-              This app <strong className="text-zinc-200">never</strong> asks for permits or message signatures. If you
+              This app <strong className="text-fg">never</strong> asks for permits or message signatures. If you
               ever see one, or an approval to any other address, do not sign it.
             </li>
             <li>Repaying needs no approval: the vault burns your vUSD directly.</li>

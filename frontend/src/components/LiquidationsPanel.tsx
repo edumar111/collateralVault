@@ -42,16 +42,16 @@ export function LiquidationsPanel({ p, account, pos }: { p: Protocol; account?: 
   const target = rows.find((r) => r.user === selected);
 
   return (
-    <Card title="Open positions & liquidations" right={<span className="text-xs text-zinc-500">{rows.length} with debt</span>}>
-      {borrowers.isLoading && <p className="text-sm text-zinc-500">Scanning the vault&apos;s events…</p>}
-      {borrowers.error && <p className="text-sm text-red-400">Could not read events: {describeError(borrowers.error)}</p>}
+    <Card title="Open positions & liquidations" right={<span className="text-xs text-muted">{rows.length} with debt</span>}>
+      {borrowers.isLoading && <p className="text-sm text-muted">Scanning the vault&apos;s events…</p>}
+      {borrowers.error && <p className="text-sm text-danger">Could not read events: {describeError(borrowers.error)}</p>}
       {!borrowers.isLoading && rows.length === 0 && !borrowers.error && (
-        <p className="text-sm text-zinc-500">No open positions yet.</p>
+        <p className="text-sm text-muted">No open positions yet.</p>
       )}
       {rows.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="text-left text-xs uppercase text-zinc-500">
+            <thead className="text-left text-xs uppercase text-muted">
               <tr>
                 <th className="py-2 pr-3 font-medium">Borrower</th>
                 <th className="py-2 pr-3 font-medium">Collateral</th>
@@ -64,12 +64,12 @@ export function LiquidationsPanel({ p, account, pos }: { p: Protocol; account?: 
               {rows.map((r) => {
                 const liquidatable = r.hf !== undefined && r.hf < WAD;
                 return (
-                  <tr key={r.user} className="border-t border-zinc-800">
+                  <tr key={r.user} className="border-t border-line">
                     <td className="py-2 pr-3 font-mono">
-                      <a href={arbiscan.address(r.user)} target="_blank" rel="noreferrer" className="hover:text-emerald-400">
+                      <a href={arbiscan.address(r.user)} target="_blank" rel="noreferrer" className="hover:text-link">
                         {shortAddress(r.user)}
                       </a>
-                      {r.user === account && <span className="ml-2 text-xs text-emerald-400">you</span>}
+                      {r.user === account && <span className="ml-2 text-xs text-link">you</span>}
                     </td>
                     <td className="py-2 pr-3">{formatToken(r.collateral)} ETH</td>
                     <td className="py-2 pr-3">{formatToken(r.debt, 2)} vUSD</td>
@@ -79,7 +79,7 @@ export function LiquidationsPanel({ p, account, pos }: { p: Protocol; account?: 
                         <button
                           type="button"
                           onClick={() => setSelected(r.user === selected ? undefined : r.user)}
-                          className="rounded bg-red-500/20 px-2 py-1 text-xs font-medium text-red-300 hover:bg-red-500/30"
+                          className="rounded-md bg-danger-surface px-2 py-1 text-xs font-medium text-danger ring-1 ring-danger-line ring-inset hover:brightness-95"
                         >
                           {r.user === selected ? "Close" : "Liquidate"}
                         </button>
@@ -93,8 +93,8 @@ export function LiquidationsPanel({ p, account, pos }: { p: Protocol; account?: 
         </div>
       )}
       {target && account && <LiquidateForm key={target.user} row={target} p={p} account={account} pos={pos} />}
-      {target && !account && <p className="mt-3 text-sm text-zinc-400">Connect a wallet to liquidate.</p>}
-      <p className="mt-4 text-xs text-zinc-500">
+      {target && !account && <p className="mt-3 text-sm text-muted">Connect a wallet to liquidate.</p>}
+      <p className="mt-4 text-xs text-muted">
         Positions become liquidatable when the health factor drops below 1. A liquidator repays up to 50% of the debt
         with vUSD and receives the equivalent ETH plus a 5% bonus.
       </p>
@@ -134,8 +134,8 @@ function LiquidateForm({ row, p, account, pos }: { row: Row; p: Protocol; accoun
   const write = useWriteContract();
 
   return (
-    <div className="mt-4 space-y-3 rounded-lg border border-red-500/30 p-4">
-      <div className="text-sm text-zinc-300">
+    <div className="mt-4 space-y-3 rounded-lg border border-danger-line p-4">
+      <div className="text-sm text-fg">
         Liquidate <span className="font-mono">{shortAddress(row.user)}</span>
       </div>
       <AmountInput value={input} onChange={setInput} unit="vUSD" max={() => setInput(toInputValue(suggested))} />
